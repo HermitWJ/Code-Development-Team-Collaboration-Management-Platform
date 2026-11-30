@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { codeApi } from '../../api/code'
 import { formatTime } from '../../config/constants'
 import { useProjectStore } from '../../stores/project'
+import { copyText } from '../../utils/clipboard'
 
 const route = useRoute()
 const router = useRouter()
@@ -67,6 +68,63 @@ watch([sha, () => project.epoch], () => {
 
 function toggleFile(path) {
   openFiles.value = { ...openFiles.value, [path]: !openFiles.value[path] }
+}
+
+const copiedPath = ref('')
+const copyTimer = ref(null)
+
+async function copyPath(path) {
+  const ok = await copyText(path)
+  if (ok) {
+    copiedPath.value = path
+    clearTimeout(copyTimer.value)
+    copyTimer.value = setTimeout(() => {
+      copiedPath.value = ''
+    }, 1500)
+  }
+}
+
+// 把 unified diff 原文解析成结构化行：hunk 头 / 新增 / 删除 / 上下文，带双行号
+function parsePatch(patch) {
+  const rows = []
+  let oldNo = 0
+  let newNo = 0
+  for (const line of (patch || '').split('\n')) {
+    if (
+      line.startsWith('diff ') ||
+      line.startsWith('index ') ||
+      line.startsWith('new file') ||
+      line.startsWith('deleted file') ||
+      line.startsWith('old mode') ||
+      line.startsWith('new mode') ||
+      line.startsWith('similarity') ||
+      line.startsWith('rename ') ||
+      line.startsWith('--- ') ||
+      line.startsWith('+++ ')
+    ) {
+      continue
+    }
+    if (line.startsWith('@@')) {
+      const match = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/)
+      if (match) {
+        oldNo = Number(match[1])
+        newNo = Number(match[2])
+      }
+      rows.push({ type: 'hunk', oldNo: '', newNo: '', text: line })
+    } else if (line.startsWith('+')) {
+      rows.push({ type: 'add', oldNo: '', newNo: newNo++, text: line.slice(1) })
+    } else if (line.startsWith('-')) {
+      rows.push({ type: 'del', oldNo: oldNo++, newNo: '', text: line.slice(1) })
+    } else {
+      rows.push({
+        type: 'ctx',
+        oldNo: oldNo++,
+        newNo: newNo++,
+        text: line.startsWith(' ') ? line.slice(1) : line,
+      })
+    }
+  }
+  return rows
 }
 
 function openStory() {
@@ -200,16 +258,53 @@ function openStory() {
 
         <div v-else class="diff-list">
           <div v-for="file in diff.files" :key="file.path" class="diff-file">
-            <button class="diff-file__head" @click="toggleFile(file.path)">
+            <div class="diff-file__head" @click="toggleFile(file.path)">
+              <span class="diff-file__arrow">{{ openFiles[file.path] ? '▾' : '▸' }}</span>
               <span class="u-mono diff-file__path">{{ file.path }}</span>
-              <span class="diff-file__stat">
-                <span class="add">+{{ file.additions }}</span> /
+              <button
+                class="btn btn--quiet btn--sm u-mono"
+                @click.stop="copyPath(file.path)"
+              >
+                {{ copiedPath === file.path ? '已复制' : '复制路径' }}
+              </button>
+              <span v-if="file.binary" class="u-label">二进制</span>
+              <span class="diff-file__stat u-mono">
+                <span class="add">+{{ file.additions }}</span>
                 <span class="del">−{{ file.deletions }}</span>
               </span>
-              <span v-if="file.binary" class="u-label">二进制</span>
-              <span class="u-label">{{ openFiles[file.path] ? '收起' : '展开' }}</span>
-            </button>
-            <pre v-if="openFiles[file.path] && file.patch" class="diff-patch">{{ file.patch }}</pre>
+              <span class="diff-file__bars">
+                <i
+                  class="diff-file__bar diff-file__bar--add"
+                  :style="{ flexGrow: Math.max(file.additions, 1) }"
+                ></i>
+                <i
+                  v-if="file.deletions"
+                  class="diff-file__bar diff-file__bar--del"
+                  :style="{ flexGrow: file.deletions }"
+                ></i>
+              </span>
+            </div>
+            <div v-if="openFiles[file.path] && file.binary" class="diff-empty u-muted">
+              二进制文件，不展示内容对比。
+            </div>
+            <div v-else-if="openFiles[file.path] && !file.patch" class="diff-empty u-muted">
+              暂时取不到这个文件的内容差异。
+            </div>
+            <div v-else-if="openFiles[file.path]" class="diff-code">
+              <div
+                v-for="(row, index) in parsePatch(file.patch)"
+                :key="index"
+                class="diff-code__row"
+                :class="`is-${row.type}`"
+              >
+                <span class="diff-code__no">{{ row.oldNo }}</span>
+                <span class="diff-code__no">{{ row.newNo }}</span>
+                <span class="diff-code__sign">
+                  {{ row.type === 'add' ? '+' : row.type === 'del' ? '−' : '' }}
+                </span>
+                <span class="diff-code__text">{{ row.text }}</span>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -301,28 +396,67 @@ function openStory() {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  width: 100%;
   padding: var(--space-2) 0;
-  border: 0;
-  background: transparent;
-  text-align: left;
   color: var(--ink);
   cursor: pointer;
 }
 .diff-file__head:hover .diff-file__path { color: var(--accent); }
+.diff-file__arrow { color: var(--ink-3); font-size: 12px; flex-shrink: 0; }
 .diff-file__path { flex: 1 1 auto; font-size: var(--fs-mono); overflow-wrap: anywhere; }
-.diff-file__stat { font-family: var(--font-mono); font-size: var(--fs-label); }
-.diff-patch {
+.diff-file__stat { display: flex; gap: var(--space-2); font-size: var(--fs-label); flex-shrink: 0; }
+.diff-file__bars {
+  display: flex;
+  width: 64px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.diff-file__bar--add { background: var(--status-released); }
+.diff-file__bar--del { background: var(--signal-error); }
+.diff-empty { padding: var(--space-2) 0 var(--space-3); }
+.diff-code {
   margin: var(--space-2) 0 var(--space-3);
-  padding: var(--space-3);
-  background: var(--bg-sunken);
   border: 1px solid var(--line-hair);
+  background: var(--bg-surface);
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 18px;
-  color: var(--ink-2);
+  line-height: 20px;
   overflow-x: auto;
+}
+.diff-code__row {
+  display: grid;
+  grid-template-columns: 44px 44px 18px 1fr;
+  min-width: max-content;
+}
+.diff-code__no {
+  padding: 0 var(--space-2);
+  color: var(--ink-3);
+  text-align: right;
+  background: var(--bg-sunken);
+  user-select: none;
+}
+.diff-code__sign {
+  text-align: center;
+  color: transparent;
+  user-select: none;
+}
+.diff-code__text {
+  padding: 0 var(--space-3);
   white-space: pre;
+  color: var(--ink-2);
+}
+.diff-code__row.is-add { background: color-mix(in srgb, var(--status-released) 14%, transparent); }
+.diff-code__row.is-add .diff-code__sign { color: var(--status-released); }
+.diff-code__row.is-add .diff-code__text { color: var(--ink); }
+.diff-code__row.is-del { background: color-mix(in srgb, var(--signal-error) 14%, transparent); }
+.diff-code__row.is-del .diff-code__sign { color: var(--signal-error); }
+.diff-code__row.is-del .diff-code__text { color: var(--ink); }
+.diff-code__row.is-hunk {
+  background: var(--bg-sunken);
+  color: var(--ink-3);
+  border-top: 1px solid var(--line-hair);
+  border-bottom: 1px solid var(--line-hair);
 }
 .note p { margin-top: var(--space-2); line-height: 1.7; }
 @media (max-width: 992px) {

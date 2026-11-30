@@ -45,6 +45,14 @@ const graphLoading = ref(false)
 const view = ref('graph')
 const selectedSha = ref('')
 
+// 右侧基线树：从镜像仓库预览 main 最新提交（与左侧开发分支树颜色区分）
+const mainNodes = ref([])
+const mainLoading = ref(false)
+const mainError = ref('')
+const mainHead = computed(() =>
+  mainNodes.value.length ? mainNodes.value[mainNodes.value.length - 1].sha : ''
+)
+
 const branches = computed(() => {
   const names = branchRows.value.map((row) => row.name)
   if (names.length) return names
@@ -78,6 +86,7 @@ async function load() {
     }
     error.value = ''
     await loadGraph()
+    loadMainTree()
   } catch (err) {
     error.value = err.message
   } finally {
@@ -107,6 +116,25 @@ async function loadGraph() {
     error.value = err.message
   } finally {
     graphLoading.value = false
+  }
+}
+
+async function loadMainTree() {
+  mainNodes.value = []
+  mainError.value = ''
+  const proj = project.currentProject
+  if (!teamId.value || !proj?.repo_url) return
+  mainLoading.value = true
+  try {
+    const data = await codeApi.previewRepo(teamId.value, {
+      repo_url: proj.repo_url,
+      branch: proj.main_branch || 'main',
+    })
+    mainNodes.value = data.nodes || []
+  } catch (err) {
+    mainError.value = err.message
+  } finally {
+    mainLoading.value = false
   }
 }
 
@@ -333,18 +361,41 @@ async function syncFromLocal() {
           </span>
         </div>
 
-        <GitGraph
-          :nodes="graph.nodes"
-          :fork-point="graph.fork_point"
-          :head="graph.head"
-          :selected="selectedSha"
-          :loading="graphLoading"
-          @select="openDetail"
-        />
+        <div class="tree-panels">
+          <section class="tree-panel">
+            <div class="tree-panel__head">
+              <span class="u-label tree-panel__title">
+                <i class="tree-panel__dot tree-panel__dot--branch"></i>
+                {{ filters.branch }} · 该需求的提交
+              </span>
+              <span class="u-label">{{ graph.nodes.length }} commit</span>
+            </div>
+            <GitGraph
+              :nodes="graph.nodes"
+              :fork-point="graph.fork_point"
+              :head="graph.head"
+              :selected="selectedSha"
+              :loading="graphLoading"
+              variant="branch"
+              @select="openDetail"
+            />
+            <p v-if="graph.truncated" class="u-muted graph-hint">
+              只显示最近 500 条提交，更早的请用「明细表」筛选。
+            </p>
+          </section>
 
-        <p v-if="graph.truncated" class="u-muted graph-hint">
-          只显示最近 500 条提交，更早的请用「明细表」筛选。
-        </p>
+          <section class="tree-panel">
+            <div class="tree-panel__head">
+              <span class="u-label tree-panel__title">
+                <i class="tree-panel__dot tree-panel__dot--base"></i>
+                {{ project.currentProject?.main_branch || 'main' }} 最新提交
+              </span>
+              <span class="u-label">{{ mainNodes.length }} commit</span>
+            </div>
+            <GitGraph :nodes="mainNodes" :head="mainHead" :loading="mainLoading" variant="base" />
+            <p v-if="mainError" class="u-muted graph-hint">{{ mainError }}</p>
+          </section>
+        </div>
       </template>
     </template>
 
@@ -471,6 +522,17 @@ async function syncFromLocal() {
   margin-bottom: var(--space-6);
 }
 .filter-row .underline-select { max-width: 220px; }
+/* 搜索框占满剩余宽度；按钮不被挤压换行（避免中文逐字竖排） */
+.filter-row .underline-input {
+  flex: 1 1 240px;
+  width: auto;
+  min-width: 180px;
+}
+.filter-row .btn,
+.view-switch .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .view-switch { display: flex; gap: var(--space-2); margin-left: auto; }
 .branch-meta {
   display: flex;
@@ -481,6 +543,32 @@ async function syncFromLocal() {
   border-top: 1px solid var(--line-hair);
 }
 .graph-hint { margin-top: var(--space-3); font-size: var(--fs-label); }
+.tree-panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}
+.tree-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-2) 0;
+}
+.tree-panel__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-2);
+}
+.tree-panel__dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.tree-panel__dot--branch { background: var(--accent); }
+.tree-panel__dot--base { background: var(--status-developing); }
 .commit-table { min-width: 1000px; }
 .commit-table tbody td { height: 48px; }
 .sha-btn {
@@ -498,5 +586,6 @@ async function syncFromLocal() {
   .import-grid { grid-template-columns: 1fr; }
   .page__head { flex-direction: column; align-items: flex-start; }
   .filter-row { flex-wrap: wrap; }
+  .tree-panels { grid-template-columns: 1fr; }
 }
 </style>
