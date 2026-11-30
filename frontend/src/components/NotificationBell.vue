@@ -1,12 +1,13 @@
 <script setup>
 /** 顶栏通知铃铛：未读角标 + 最近通知下拉。站内通知是权威来源，外部通道只是补充。 */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { formatTime } from '../config/constants'
 import { useNotificationStore } from '../stores/notification'
 
 const store = useNotificationStore()
+const route = useRoute()
 const router = useRouter()
 const open = ref(false)
 const root = ref(null)
@@ -21,7 +22,14 @@ function toggle() {
 async function openItem(item) {
   await store.markRead(item)
   open.value = false
-  if (item.url) router.push(item.url)
+  if (!item.url) return
+  const target = new URL(item.url, window.location.origin)
+  const storyId = Number(target.searchParams.get('story')) || 0
+  // 已经在同一页看同一单时：先把 story 参数清掉再进，保证抽屉能重新打开
+  if (storyId && target.pathname === route.path && Number(route.query.story) === storyId) {
+    await router.replace({ path: route.path, query: { ...route.query, story: undefined } })
+  }
+  router.push(item.url)
 }
 
 function onDocumentClick(event) {
