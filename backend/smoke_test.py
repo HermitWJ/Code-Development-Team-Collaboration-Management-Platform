@@ -59,6 +59,16 @@ def main():
     Story.objects.filter(team=team, no_seq__gte=1024).delete()
     # 脚本若在中途中断，项目会残留并导致下次运行 slug 冲突；先清干净
     Project.objects.filter(team=team, slug__in=["SMOKE1", "SMOKE-SYNC"]).delete()
+    # 成员归位：脚本中途失败可能改了角色，或把人留在团队里，污染下一次运行
+    TeamMember.objects.filter(team=team).exclude(
+        user__username__in=["zhangsan", "lisi"]
+    ).delete()
+    TeamMember.objects.filter(team=team, user__username="lisi").update(
+        role=TeamMember.ROLE_MEMBER
+    )
+    TeamMember.objects.filter(team=team, user__username="zhangsan").update(
+        role=TeamMember.ROLE_OWNER
+    )
     TeamCounter.objects.filter(team=team).update(last_no=1023)
 
     lisi_id = get_user_model().objects.get(username="lisi").id
@@ -119,8 +129,8 @@ def main():
         {"action": "start", "version": second_version, "role": "admin"},
         format="json",
     )
-    assert response.status_code == 403 and response.data["code"] == "ROLE_NOT_ALLOWED"
-    checks.append("伪造角色被拦")
+    assert response.status_code == 403 and response.data["code"] == "NOT_ASSIGNEE", response.data
+    checks.append("伪造角色被拦（非负责人只能轮转自己负责的单）")
 
     response = wangwu.get(base)
     assert response.status_code == 403 and response.data["code"] == "NOT_TEAM_MEMBER"
@@ -237,12 +247,38 @@ def main():
         response = move(zhangsan, base, fourth_id, action, fourth_version)
         assert response.status_code == 201, (action, response.status_code, response.data)
         fourth_version = response.data["version"]
+    # 验收负责人不是团队负责人，不能发布
     response = move(wangwu, base, fourth_id, "release", fourth_version)
-    assert response.status_code == 201 and response.data["to_status"] == "released", response.data
-    response = move(wangwu, base, second_id, "start", second_version)
     assert response.status_code == 403 and response.data["code"] == "ROLE_NOT_ALLOWED"
+    # 团队负责人可以发布
+    response = move(zhangsan, base, fourth_id, "release", fourth_version)
+    assert response.status_code == 201 and response.data["to_status"] == "released", response.data
+
+    # 需求单负责人可以推进自己负责的单子
+    sixth = create(zhangsan, base, "负责人自主推进演示单", assignee_id=lisi_id)
+    for action in ("start", "submit_test", "submit_accept"):
+        response = move(lisi, base, sixth["id"], action, sixth["version"])
+        assert response.status_code == 201, (action, response.status_code, response.data)
+        sixth["version"] = response.data["version"]
+    checks.append("需求单负责人可推进自己负责的单子")
+
+    # 管理员也不行：验收只认团队负责人
+    fifth = create(zhangsan, base, "管理员不能发布演示单", assignee_id=lisi_id)
+    TeamMember.objects.filter(team=team, user_id=wangwu_id).update(
+        role=TeamMember.ROLE_ADMIN
+    )
+    for action in ("start", "submit_test", "submit_accept"):
+        response = move(wangwu, base, fifth["id"], action, fifth["version"])
+        assert response.status_code == 201, (action, response.status_code, response.data)
+        fifth["version"] = response.data["version"]
+    response = move(wangwu, base, fifth["id"], "release", fifth["version"])
+    assert response.status_code == 403 and response.data["code"] == "ROLE_NOT_ALLOWED"
+
+    # 管理员能推进，但单子还没负责人时要先指定负责人
+    response = move(wangwu, base, second_id, "start", second_version)
+    assert response.status_code == 409 and response.data["code"] == "TRANSITION_NOT_ALLOWED"
     TeamMember.objects.filter(team=team, user_id=wangwu_id).delete()
-    checks.append("验收负责人可发布 / 不能越权做管理动作")
+    checks.append("验收只认团队负责人 / 管理员不能发布 / 非负责人不能越权")
 
     response = zhangsan.patch(
         f"/api/v1/teams/{team_id}/members/{lisi_id}/",
