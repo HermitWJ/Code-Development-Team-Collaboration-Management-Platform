@@ -3,6 +3,7 @@ from django.conf.urls.static import static
 from django.urls import include, path
 
 from apps.accounts.views import UserSearchView
+from apps.code.views import GitWebhookView
 from apps.stories.views import (
     BranchSyncView,
     CommitDetailView,
@@ -43,6 +44,14 @@ urlpatterns = [
         name="branch-sync",
     ),
     path("api/v1/teams/", include("apps.teams.urls")),
+    # 代码工程扩展：分支实体、提交树、变更详情、仓库检查
+    path("api/v1/teams/<int:team_id>/code/", include("apps.code.urls")),
+    # 公开入口：GitHub / GitLab push 事件（无登录态，靠 token + 签名鉴权）
+    path(
+        "api/v1/webhooks/git/<str:token>/",
+        GitWebhookView.as_view(),
+        name="git-webhook",
+    ),
 ]
 
 # 开发期由 Django 提供富文本上传的图片/视频；生产应由 Web 服务器托管 MEDIA_ROOT

@@ -57,8 +57,9 @@ class ProjectSerializer(serializers.ModelSerializer):
     class Meta:
         model = Project
         fields = [
-            "id", "name", "slug", "repo_url", "main_branch",
-            "local_repo_path", "description", "story_count", "commit_count",
+            "id", "name", "slug", "repo_url", "clone_url", "main_branch",
+            "local_repo_path", "webhook_token", "sync_enabled",
+            "description", "story_count", "commit_count",
             "created_at", "updated_at",
         ]
 
@@ -75,6 +76,10 @@ class ProjectCreateSerializer(serializers.Serializer):
     repo_url = serializers.CharField(
         max_length=255, required=False, allow_blank=True, default=""
     )
+    clone_url = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, default=""
+    )
+    sync_enabled = serializers.BooleanField(required=False, default=False)
     main_branch = serializers.CharField(max_length=128, default="main")
     local_repo_path = serializers.CharField(
         max_length=255, required=False, allow_blank=True, default=""
@@ -100,6 +105,10 @@ class ProjectCreateSerializer(serializers.Serializer):
 
 class ProjectUpdateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=64, required=False)
+    clone_url = serializers.CharField(
+        max_length=255, required=False, allow_blank=True
+    )
+    sync_enabled = serializers.BooleanField(required=False)
     repo_url = serializers.CharField(
         max_length=255, required=False, allow_blank=True
     )
@@ -125,6 +134,7 @@ class ProjectUpdateSerializer(serializers.Serializer):
 
 class BranchCommitSerializer(serializers.ModelSerializer):
     short_sha = serializers.SerializerMethodField()
+    parents = serializers.SerializerMethodField()
     project_name = serializers.SerializerMethodField()
     story_no = serializers.SerializerMethodField()
 
@@ -135,6 +145,7 @@ class BranchCommitSerializer(serializers.ModelSerializer):
             "branch_name", "base_branch", "sha", "short_sha", "title",
             "message", "author", "committed_at", "url",
             "additions", "deletions", "files_changed", "created_at",
+            "parents", "fork_point_sha", "source",
         ]
 
     def get_short_sha(self, obj):
@@ -145,6 +156,10 @@ class BranchCommitSerializer(serializers.ModelSerializer):
 
     def get_story_no(self, obj):
         return obj.story.story_no if obj.story_id else ""
+
+    def get_parents(self, obj):
+        """父提交列表（merge commit 有两个），前端据此画提交树。"""
+        return obj.parent_shas or []
 
 
 class CommitItemSerializer(serializers.Serializer):

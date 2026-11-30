@@ -1,3 +1,4 @@
+import secrets
 import uuid
 from pathlib import Path
 
@@ -285,6 +286,10 @@ class ProjectListCreateView(TeamContextMixin, APIView):
         if Project.objects.filter(team=team, slug=data["slug"]).exists():
             raise ApiError(409, "PROJECT_SLUG_TAKEN", "项目标识已被占用")
         project = Project.objects.create(team=team, **data)
+        if not project.webhook_token:
+            # webhook 定位串：URL 里带它，服务端反查是哪个项目
+            project.webhook_token = secrets.token_urlsafe(24)
+            project.save(update_fields=["webhook_token"])
         return Response(ProjectSerializer(project).data, status=201)
 
 
