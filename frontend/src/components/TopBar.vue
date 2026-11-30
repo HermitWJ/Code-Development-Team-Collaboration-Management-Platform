@@ -4,9 +4,11 @@ import { useRouter } from 'vue-router'
 
 import { authApi } from '../api/auth'
 import { ROLE_LABELS } from '../config/constants'
+import { useNotificationStore } from '../stores/notification'
 import { useTeamStore } from '../stores/team'
 import { useThemeStore } from '../stores/theme'
 import { useUserStore } from '../stores/user'
+import NotificationBell from './NotificationBell.vue'
 import ProjectSwitcher from './ProjectSwitcher.vue'
 import TeamSwitcher from './TeamSwitcher.vue'
 
@@ -31,6 +33,7 @@ async function logout() {
     // 退出以本地为主，接口失败也照常清理
   }
   userStore.signOut()
+  useNotificationStore().reset()
   router.replace({ name: 'login' })
 }
 </script>
@@ -43,6 +46,7 @@ async function logout() {
       <ProjectSwitcher />
     </div>
     <div class="top__right">
+      <NotificationBell />
       <button class="top__manage btn btn--quiet btn--sm" @click="openTeamSettings">
         团队设置
       </button>
