@@ -6,7 +6,14 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # 仅用于本地开发；生产必须由环境变量注入，不要提交真实密钥
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key-do-not-use-in-prod")
 DEBUG = os.environ.get("DJANGO_DEBUG", "true").lower() in ("1", "true", "yes")
-ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"]
+# 生产必须显式给域名；线上不配这一项，所有请求都会被 Django 拦成 400
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.environ.get(
+        "ALLOWED_HOSTS", "127.0.0.1,localhost,testserver"
+    ).split(",")
+    if host.strip()
+]
 
 INSTALLED_APPS = [
     "django.contrib.auth",
@@ -19,6 +26,7 @@ INSTALLED_APPS = [
     "apps.accounts",
     "apps.teams",
     "apps.stories",
+    "apps.code",
 ]
 
 MIDDLEWARE = [
@@ -79,6 +87,7 @@ TIME_ZONE = "Asia/Shanghai"
 USE_I18N = True
 USE_TZ = True
 STATIC_URL = "/static/"
+STATIC_ROOT = os.environ.get("STATIC_ROOT", str(BASE_DIR / "staticfiles"))
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 DATA_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
