@@ -62,7 +62,8 @@ if DB_ENGINE == "sqlite":
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR / "db.sqlite3",
+            # 允许把演示库放到别处：提交前自检会用临时库，避免动到正在跑服务的库
+            "NAME": os.environ.get("SQLITE_DB_PATH") or BASE_DIR / "db.sqlite3",
         }
     }
 else:
