@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     "apps.teams",
     "apps.stories",
     "apps.code",
+    "apps.notifications",
 ]
 
 MIDDLEWARE = [

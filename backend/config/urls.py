@@ -44,6 +44,8 @@ urlpatterns = [
         name="branch-sync",
     ),
     path("api/v1/teams/", include("apps.teams.urls")),
+    # 站内通知：个人级，不按团队隔离
+    path("api/v1/notifications/", include("apps.notifications.urls")),
     # 代码工程扩展：分支实体、提交树、变更详情、仓库检查
     path("api/v1/teams/<int:team_id>/code/", include("apps.code.urls")),
     # 公开入口：GitHub / GitLab push 事件（无登录态，靠 token + 签名鉴权）
