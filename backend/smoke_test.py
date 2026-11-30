@@ -18,7 +18,7 @@ from django.contrib.auth import get_user_model  # noqa: E402
 from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
 from rest_framework.test import APIClient  # noqa: E402
 
-from apps.stories.models import Story  # noqa: E402
+from apps.stories.models import BranchCommit, Project, Story  # noqa: E402
 from apps.teams.models import Team, TeamCounter, TeamMember  # noqa: E402
 
 DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD", "demo12345")
@@ -57,6 +57,8 @@ def main():
     team = Team.objects.get(slug="STAR")
     team_id = team.id
     Story.objects.filter(team=team, no_seq__gte=1024).delete()
+    # 脚本若在中途中断，项目会残留并导致下次运行 slug 冲突；先清干净
+    Project.objects.filter(team=team, slug__in=["SMOKE1", "SMOKE-SYNC"]).delete()
     TeamCounter.objects.filter(team=team).update(last_no=1023)
 
     lisi_id = get_user_model().objects.get(username="lisi").id
@@ -381,6 +383,151 @@ def main():
     response = zhangsan.get(f"{base}stats/", {"project_id": 999999})
     assert response.status_code == 400, (response.status_code, response.data)
     checks.append("按项目隔离：需求列表 / 看板 / commit 只返回当前项目")
+
+    # ---- 代码工程二期：分支实体 / 迁出点 / 提交树 / webhook ----
+    import hashlib
+    import hmac
+    import json
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    from apps.code.models import CodeBranch, SyncTask
+    from apps.code.sync_service import sync_branch
+
+    # 上次运行若中途中断，项目可能残留；先清掉，保证脚本可重复执行
+    Project.objects.filter(team=team, slug="SMOKE-SYNC").delete()
+
+    def git_run(path, *args):
+        subprocess.run(
+            ["git", "-C", path, *args], check=True, capture_output=True, text=True
+        )
+
+    def git_out(path, *args):
+        return subprocess.run(
+            ["git", "-C", path, *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def make_repo(story_seq):
+        """真实 git 仓库：main 一个基线提交 + feature 分支一个开发提交。"""
+        path = tempfile.mkdtemp(prefix="collab-smoke-repo-")
+        git_run(path, "init", "-b", "main")
+        git_run(path, "config", "user.name", "smoke")
+        git_run(path, "config", "user.email", "smoke@example.com")
+        Path(path, "a.txt").write_text("base\n", encoding="utf-8")
+        git_run(path, "add", ".")
+        git_run(path, "commit", "-m", "feat: 基线提交 --story=1016")
+        base_sha = git_out(path, "rev-parse", "HEAD")
+        git_run(path, "checkout", "-b", "feature/smoke-1")
+        Path(path, "b.txt").write_text("feature\n", encoding="utf-8")
+        git_run(path, "add", ".")
+        git_run(path, "commit", "-m", f"feat: 支持导出月报 --story={story_seq}")
+        head_sha = git_out(path, "rev-parse", "HEAD")
+        return path, base_sha, head_sha
+
+    response = zhangsan.post(
+        code + "projects/",
+        {
+            "name": "同步演示项目",
+            "slug": "SMOKE-SYNC",
+            "repo_url": "https://github.com/example/smoke-sync.git",
+            "main_branch": "main",
+            "sync_enabled": True,
+        },
+        format="json",
+    )
+    assert response.status_code == 201, (response.status_code, response.data)
+    sync_project_id = response.data["id"]
+    assert response.data["webhook_token"], "项目创建后应生成 webhook token"
+    checks.append("项目创建生成 webhook token")
+
+    synced_story = create(
+        zhangsan,
+        base,
+        "支持导出月报",
+        project_id=sync_project_id,
+        branch_name="feature/smoke-1",
+    )
+    repo_path, base_sha, head_sha = make_repo(synced_story["no_seq"])
+
+    response = zhangsan.patch(
+        code + f"projects/{sync_project_id}/",
+        {"clone_url": repo_path},
+        format="json",
+    )
+    assert response.status_code == 200, (response.status_code, response.data)
+
+    project_row = Project.objects.get(id=sync_project_id)
+    result = sync_branch(project_row, "feature/smoke-1", source="manual")
+    assert result["fork_point"] == base_sha, result
+    assert result["total"] == 1, result
+    branch_row = CodeBranch.objects.get(
+        project_id=sync_project_id, name="feature/smoke-1"
+    )
+    assert branch_row.head_sha == head_sha, branch_row.head_sha
+    assert branch_row.last_sync_status == CodeBranch.STATUS_OK, branch_row.last_sync_status
+    commit_row = BranchCommit.objects.get(project_id=sync_project_id, sha=head_sha)
+    assert commit_row.parent_shas == [base_sha], commit_row.parent_shas
+    assert commit_row.source == "manual", commit_row.source
+    assert commit_row.story_id == synced_story["id"], commit_row.story_id
+    checks.append("迁出点 merge-base / 父提交落库 / 需求单自动关联")
+
+    response = zhangsan.get(code + "branches/", {"project_id": sync_project_id})
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["summary"]["branches"] == 1, response.data
+    assert response.data["results"][0]["fork_short_sha"] == base_sha[:8], response.data
+    checks.append("分支列表返回迁出点与同步状态")
+
+    response = zhangsan.get(
+        code + "graph/", {"project_id": sync_project_id, "branch": "feature/smoke-1"}
+    )
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["fork_point"] == base_sha, response.data
+    assert len(response.data["nodes"]) == 1, response.data
+    node = response.data["nodes"][0]
+    assert node["parents"] == [base_sha], node
+    assert node["story_no"] == synced_story["story_no"], node
+    checks.append("提交树接口：迁出点、父提交、需求单回填")
+
+    response = zhangsan.get(code + f"commits/{head_sha}/diff/")
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert any(item["path"] == "b.txt" for item in response.data["files"]), response.data
+    checks.append("commit 变更详情实时取自镜像仓库")
+
+    token = Project.objects.get(id=sync_project_id).webhook_token
+    os.environ["GIT_WEBHOOK_SECRET"] = "smoke-secret"
+    payload = json.dumps(
+        {"ref": "refs/heads/feature/smoke-1", "after": head_sha}
+    ).encode()
+    bad = zhangsan.post(
+        f"/api/v1/webhooks/git/{token}/", payload, content_type="application/json"
+    )
+    assert bad.status_code == 401, (bad.status_code, bad.data)
+    signature = "sha256=" + hmac.new(
+        b"smoke-secret", payload, hashlib.sha256
+    ).hexdigest()
+    good = zhangsan.post(
+        f"/api/v1/webhooks/git/{token}/",
+        payload,
+        content_type="application/json",
+        HTTP_X_GITHUB_EVENT="push",
+        HTTP_X_HUB_SIGNATURE_256=signature,
+    )
+    assert good.status_code == 202, (good.status_code, good.data)
+    assert SyncTask.objects.filter(
+        project_id=sync_project_id, branch_name="feature/smoke-1"
+    ).exists()
+    os.environ.pop("GIT_WEBHOOK_SECRET", None)
+    checks.append("webhook 验签：伪造签名拒绝 / 正确签名入队")
+
+    response = wangwu.get(
+        code + "graph/", {"project_id": sync_project_id, "branch": "feature/smoke-1"}
+    )
+    assert response.status_code == 403, (response.status_code, response.data)
+    checks.append("非团队成员访问提交树被拦")
+
+    response = zhangsan.delete(code + f"projects/{sync_project_id}/")
+    assert response.status_code == 204, (response.status_code, response.data)
 
     print(f"演示库已重置并跑通 {len(checks)} 组检查：")
     for index, name in enumerate(checks, 1):
