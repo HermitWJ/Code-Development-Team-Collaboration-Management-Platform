@@ -1,11 +1,17 @@
 <script setup>
 /**
- * 分支提交树：手写 SVG 的泳道图，不引任何组件库。
+ * 分支提交树：竖排提交列表 + 左侧泳道栏（手写 SVG，不引组件库）。
  *
- * 数据来自 /code/graph/ 接口，节点带 parents（父提交列表），
- * merge commit 有两个父，图上会画出分叉与合流两条线。
+ * 数据来自 /code/graph/ 或仓库预览接口，节点按时间正序、带 parents。
+ * 泳道规则：子提交继承第一个父的泳道，分叉/合并才开新列；
+ * 旧数据 parents 为空时按时间顺序视作线性链并补连线，保证点与点相连。
+ * 显示顺序：最新提交在最上面；树区域自身支持纵向滚动。
+ *
+ * variant 决定树的颜色：branch=开发分支（青绿），base=基线分支（蓝）。
  */
 import { computed } from 'vue'
+
+import { formatTime } from '../config/constants'
 
 const props = defineProps({
   nodes: { type: Array, default: () => [] },
@@ -13,118 +19,227 @@ const props = defineProps({
   head: { type: String, default: '' },
   selected: { type: String, default: '' },
   loading: { type: Boolean, default: false },
+  variant: { type: String, default: 'branch' },
 })
 
 const emit = defineEmits(['select'])
 
-const LANE_GAP = 268
-const ROW_HEIGHT = 58
-const DOT = 7
+const ROW_HEIGHT = 48
+const LANE_GAP = 26
+const LANE_X0 = 22
+const PAD_TOP = 24
+// 泳道配色：第 0 列用树的主色，其余 merge 进来的分支按序取色
+const PALETTE = ['#4CC2A1', '#5FA8F5', '#B98AF0', '#E8AF55', '#E5786B', '#93A7BC']
+
+/** 稳定拓扑排序：保证父提交排在子提交之前（显示在更下方），连线不逆行 */
+function topoOrder(list) {
+  const inList = new Set(list.map((n) => n.sha))
+  const remaining = list.slice()
+  const placed = new Set()
+  const out = []
+  while (remaining.length) {
+    const idx = remaining.findIndex(
+      (n) => (n.parents || []).every((p) => !inList.has(p) || placed.has(p))
+    )
+    if (idx === -1) {
+      out.push(...remaining)
+      break
+    }
+    const [node] = remaining.splice(idx, 1)
+    placed.add(node.sha)
+    out.push(node)
+  }
+  return out
+}
+
+function charWidth(ch) {
+  return ch.charCodeAt(0) > 0xff ? 13 : 7
+}
+
+function textWidth(text) {
+  let width = 0
+  for (const ch of text || '') width += charWidth(ch)
+  return width
+}
+
+function truncate(text, maxWidth) {
+  let width = 0
+  let out = ''
+  for (const ch of text || '') {
+    const w = charWidth(ch)
+    if (width + w > maxWidth) return out + '…'
+    width += w
+    out += ch
+  }
+  return out
+}
 
 const layout = computed(() => {
-  const list = props.nodes || []
-  const indexBySha = new Map()
-  list.forEach((node, index) => indexBySha.set(node.sha, index))
-
+  const list = topoOrder(props.nodes || [])
+  // 第 0 列（主干）颜色：开发分支树用青绿，基线树用蓝
+  const laneColor0 = props.variant === 'base' ? '#5FA8F5' : PALETTE[0]
+  // 其余泳道取与主色不同的颜色，保证层次分明
+  const laneOthers = PALETTE.filter((c) => c !== laneColor0)
+  const indexBySha = new Map(list.map((node, i) => [node.sha, i]))
   const laneOf = new Map()
   const laneTail = []
   const childTaken = new Map()
   const rows = []
   const edges = []
 
-  const xOf = (lane) => 24 + lane * LANE_GAP
-  const yOf = (index) => 24 + index * ROW_HEIGHT
+  const xOf = (lane) => LANE_X0 + lane * LANE_GAP
+  // 时间正序的第 index 行画在倒数第 index 格 → 最新在上
+  const yOf = (index) => PAD_TOP + (list.length - 1 - index) * ROW_HEIGHT
 
   list.forEach((node, index) => {
     const parents = (node.parents || []).filter((sha) => indexBySha.has(sha))
     let lane = -1
+    let chained = false
 
     if (parents.length) {
       const first = parents[0]
       const taken = childTaken.get(first) || 0
       if (taken === 0 && laneOf.has(first)) {
-        // 线性延续：继承父所在列
+        // 线性延续：继承父所在泳道
         lane = laneOf.get(first)
       } else {
-        // 从父处分叉：新开一列
-        lane = laneTail.length
-        laneTail.push(null)
+        // 从父处分叉：复用第一条空泳道，没有则新开
+        lane = laneTail.findIndex((value) => value === null)
+        if (lane === -1) {
+          lane = laneTail.length
+          laneTail.push(null)
+        }
       }
       childTaken.set(first, taken + 1)
       parents.slice(1).forEach((sha) => {
         childTaken.set(sha, (childTaken.get(sha) || 0) + 1)
-        const otherLane = laneOf.get(sha)
-        if (otherLane !== undefined && otherLane !== lane) {
-          // 合并进来的那条支线到此结束，列可以复用
-          laneTail[otherLane] = null
-        }
+        const other = laneOf.get(sha)
+        if (other !== undefined) laneTail[other] = null
       })
+    } else if (rows.length) {
+      // 父提交缺失（手工导入的旧数据）：视为接在上一条之后
+      lane = rows[rows.length - 1].lane
+      chained = true
+    } else {
+      lane = 0
     }
 
-    if (lane === -1) {
-      lane = laneTail.findIndex((value) => value === null)
-      if (lane === -1) {
-        lane = laneTail.length
-        laneTail.push(null)
-      }
-    }
-
-    laneOf.set(node.sha, lane)
+    if (laneTail[lane] === undefined) laneTail[lane] = null
     laneTail[lane] = node.sha
+    laneOf.set(node.sha, lane)
+
+    const title = truncate(node.title, 360)
+    const titleW = textWidth(title)
+
+    // 分支 / 迁出点 / 需求单胶囊，依次排在标题后面
+    const pills = []
+    let pillX = 0
+    const pushPill = (text, kind) => {
+      const w = textWidth(text) + 18
+      pills.push({ text, kind, w, x: pillX })
+      pillX += w + 8
+    }
+    if (props.head && node.sha === props.head) {
+      pushPill((node.refs && node.refs[0]) || 'HEAD', 'ref')
+    }
+    if (props.forkPoint && node.sha === props.forkPoint) {
+      pushPill('迁出点', 'fork')
+    }
+    if (node.story_no) {
+      pushPill(node.story_no, 'story')
+    }
+
+    // 泳道 0 用树主色，其余泳道（merge 进来的分支）按序取不同颜色
+    const laneColor = lane === 0 ? laneColor0 : laneOthers[(lane - 1) % laneOthers.length]
+
     rows.push({
       node,
       lane,
       x: xOf(lane),
       y: yOf(index),
+      title,
+      titleW,
+      pills,
+      color: laneColor,
       isFork: props.forkPoint && node.sha === props.forkPoint,
       isHead: props.head && node.sha === props.head,
+      isMerge: parents.length > 1,
     })
 
-    parents.forEach((sha) => {
-      const parentIndex = indexBySha.get(sha)
-      const parentLane = laneOf.get(sha)
-      if (parentIndex === undefined || parentLane === undefined) return
-      edges.push({
-        x1: xOf(parentLane),
-        y1: yOf(parentIndex) + DOT,
-        x2: xOf(lane),
-        y2: yOf(index) + DOT,
-        straight: parentLane === lane,
+    if (parents.length) {
+      parents.forEach((sha) => {
+        const parentIndex = indexBySha.get(sha)
+        const parentLane = laneOf.get(sha)
+        if (parentIndex === undefined || parentLane === undefined) return
+        edges.push({
+          x1: xOf(parentLane),
+          y1: yOf(parentIndex),
+          x2: xOf(lane),
+          y2: yOf(index),
+          straight: parentLane === lane,
+          color: laneColor,
+        })
       })
-    })
+    } else if (chained) {
+      // 补连线：接在时间上一条之后，保证每个点都有线相连
+      edges.push({
+        x1: xOf(lane),
+        y1: yOf(index - 1),
+        x2: xOf(lane),
+        y2: yOf(index),
+        straight: true,
+        color: laneColor,
+      })
+    }
   })
 
   const maxLane = rows.reduce((max, row) => Math.max(max, row.lane), 0)
+  const shaX = Math.max(LANE_X0 + (maxLane + 1) * LANE_GAP + 12, 88)
+  const titleX = shaX + 76
+  const contentW = rows.reduce((max, row) => {
+    const last = row.pills[row.pills.length - 1]
+    const pillsW = last ? last.x + last.w : 0
+    return Math.max(max, titleX + row.titleW + pillsW + 24)
+  }, 0)
+
   return {
     rows,
     edges,
-    width: 24 + (maxLane + 1) * LANE_GAP,
-    height: 24 + list.length * ROW_HEIGHT,
+    shaX,
+    titleX,
+    width: Math.max(contentW, 480),
+    height: PAD_TOP + list.length * ROW_HEIGHT,
   }
 })
 
-// 选中节点的祖先链：高亮它到迁出点之间的路径
-const ancestors = computed(() => {
-  const marks = new Set()
-  if (!props.selected) return marks
-  const bySha = new Map((props.nodes || []).map((node) => [node.sha, node]))
-  let current = bySha.get(props.selected)
-  while (current) {
-    marks.add(current.sha)
-    const parent = (current.parents || []).find((sha) => bySha.has(sha))
-    if (!parent) break
-    current = bySha.get(parent)
+function edgePath(edge) {
+  if (edge.straight) {
+    return `M ${edge.x1} ${edge.y1} L ${edge.x2} ${edge.y2}`
   }
-  return marks
-})
-
-function isHighlighted(sha) {
-  if (!props.selected) return false
-  return ancestors.value.has(sha) || sha === props.selected
-}
-
-function edgeClass(edge) {
-  return edge.straight ? 'git-graph__edge' : 'git-graph__edge git-graph__edge--bend'
+  // 统一从上端画到下端：git 遍历序里父提交可能显示在子提交下方，
+  // 固定“从父画到子”会产生反向尖刺，这里始终取 y 小的一端为起点
+  const yTop = Math.min(edge.y1, edge.y2)
+  const yBot = Math.max(edge.y1, edge.y2)
+  const xTop = edge.y1 < edge.y2 ? edge.x1 : edge.x2
+  const xBot = edge.y1 < edge.y2 ? edge.x2 : edge.x1
+  // 直角走线：竖直下行，到中点水平换道，再竖直下行（gitk 风格）
+  const midY = (yTop + yBot) / 2
+  const dir = xBot > xTop ? 1 : -1
+  // 圆角只占水平段的 1/3，保证中间留有平直段，拐弯清晰
+  const r = Math.min(
+    4,
+    Math.abs(xBot - xTop) / 3,
+    midY - yTop,
+    yBot - midY
+  )
+  return [
+    `M ${xTop} ${yTop}`,
+    `L ${xTop} ${midY - r}`,
+    `Q ${xTop} ${midY} ${xTop + dir * r} ${midY}`,
+    `L ${xBot - dir * r} ${midY}`,
+    `Q ${xBot} ${midY} ${xBot} ${midY + r}`,
+    `L ${xBot} ${yBot}`,
+  ].join(' ')
 }
 
 function select(node) {
@@ -133,10 +248,10 @@ function select(node) {
 </script>
 
 <template>
-  <div class="git-graph">
+  <div class="git-graph" :class="`git-graph--${variant}`">
     <div v-if="loading" class="git-graph__state">正在读取提交树…</div>
     <div v-else-if="!nodes.length" class="git-graph__state">
-      这个分支还没有同步到提交记录。
+      还没有同步到提交记录。
     </div>
 
     <div v-else class="git-graph__scroll">
@@ -144,55 +259,61 @@ function select(node) {
         class="git-graph__svg"
         :width="layout.width"
         :height="layout.height"
-        :viewBox="`0 0 ${layout.width} ${layout.height}`"
       >
         <path
           v-for="(edge, index) in layout.edges"
           :key="`edge-${index}`"
-          :class="edgeClass(edge)"
-          :d="
-            edge.straight
-              ? `M ${edge.x1} ${edge.y1} L ${edge.x2} ${edge.y2}`
-              : `M ${edge.x1} ${edge.y1} C ${edge.x1} ${(edge.y1 + edge.y2) / 2}, ${edge.x2} ${(edge.y1 + edge.y2) / 2}, ${edge.x2} ${edge.y2}`
-          "
+          class="git-graph__edge"
+          :class="{ 'git-graph__edge--bend': !edge.straight }"
+          :stroke="edge.color"
+          :d="edgePath(edge)"
         />
 
         <g
           v-for="row in layout.rows"
           :key="row.node.sha"
           class="git-graph__row"
-          :class="{
-            'is-selected': row.node.sha === selected,
-            'is-dimmed': selected && !isHighlighted(row.node.sha),
-          }"
+          :class="{ 'is-selected': row.node.sha === selected }"
           @click="select(row.node)"
         >
-          <circle
-            :cx="row.x"
-            :cy="row.y"
-            :r="DOT"
-            class="git-graph__dot"
-            :class="{ 'is-fork': row.isFork, 'is-head': row.isHead }"
+          <rect
+            class="git-graph__rowbg"
+            x="0"
+            :y="row.y - ROW_HEIGHT / 2"
+            :width="layout.width"
+            :height="ROW_HEIGHT"
+            rx="3"
           />
-          <text :x="row.x + 18" :y="row.y + 4" class="git-graph__sha">
+
+          <template v-if="row.isMerge">
+            <!-- merge commit：空心环 + 内点，区别于普通提交 -->
+            <circle :cx="row.x" :cy="row.y" r="6" class="git-graph__dot-ring" :stroke="row.color" />
+            <circle :cx="row.x" :cy="row.y" r="2.5" class="git-graph__dot-core" :fill="row.color" />
+          </template>
+          <circle v-else :cx="row.x" :cy="row.y" r="4.5" class="git-graph__dot" :fill="row.color" />
+          <circle v-if="row.isHead" :cx="row.x" :cy="row.y" r="8" class="git-graph__head-ring" :stroke="row.color" />
+
+          <text :x="layout.shaX" :y="row.y + 4" class="git-graph__sha" :fill="row.color">
             {{ row.node.short_sha || row.node.sha.slice(0, 8) }}
           </text>
-          <text :x="row.x + 92" :y="row.y + 4" class="git-graph__title">
-            {{ row.node.title }}
+          <text :x="layout.titleX" :y="row.y + 4" class="git-graph__title">
+            {{ row.title }}
           </text>
-          <text :x="row.x + 18" :y="row.y + 22" class="git-graph__meta">
-            {{ row.node.author || '未知作者' }} ·
+          <g
+            v-for="(pill, pi) in row.pills"
+            :key="`pill-${pi}`"
+            class="git-graph__pill"
+            :class="`git-graph__pill--${pill.kind}`"
+          >
+            <rect :x="layout.titleX + row.titleW + 10 + pill.x" :y="row.y - 9" :width="pill.w" height="18" rx="9" />
+            <text :x="layout.titleX + row.titleW + 18 + pill.x" :y="row.y + 4">{{ pill.text }}</text>
+          </g>
+          <text :x="layout.titleX" :y="row.y + 21" class="git-graph__meta">
+            {{ row.node.author || '未知作者' }} · {{ formatTime(row.node.committed_at) }} ·
             <tspan class="git-graph__add">+{{ row.node.additions || 0 }}</tspan>
             /
             <tspan class="git-graph__del">−{{ row.node.deletions || 0 }}</tspan>
             · {{ row.node.files_changed || 0 }} 个文件
-          </text>
-          <g v-if="row.node.story_no" class="git-graph__badge" :transform="`translate(${row.x + 300}, ${row.y - 9})`">
-            <rect width="86" height="18" rx="3" />
-            <text x="8" y="13">{{ row.node.story_no }}</text>
-          </g>
-          <text v-if="row.isFork" :x="row.x + 18" :y="row.y + 38" class="git-graph__fork">
-            ↑ 迁出点（从基线切出的提交）
           </text>
         </g>
       </svg>
@@ -201,14 +322,20 @@ function select(node) {
 </template>
 
 <style scoped>
+.git-graph--branch {
+  --tree-color: var(--accent);
+}
+.git-graph--base {
+  --tree-color: var(--status-developing);
+}
 .git-graph__scroll {
-  overflow-x: auto;
+  overflow: auto;
+  max-height: 560px;
   border: 1px solid var(--line-base);
   background: var(--bg-surface);
 }
 .git-graph__svg {
   display: block;
-  min-width: 100%;
 }
 .git-graph__state {
   padding: var(--space-6);
@@ -218,40 +345,41 @@ function select(node) {
 }
 .git-graph__edge {
   fill: none;
-  stroke: var(--line-base);
   stroke-width: 1.5;
 }
 .git-graph__edge--bend {
-  stroke: var(--ink-3);
+  opacity: 0.9;
 }
 .git-graph__row {
   cursor: pointer;
 }
+.git-graph__rowbg {
+  fill: transparent;
+  transition: fill var(--t-fast) var(--ease-standard);
+}
+.git-graph__row:hover .git-graph__rowbg {
+  fill: var(--bg-sunken);
+}
 .git-graph__row:hover .git-graph__title {
-  color: var(--accent);
+  fill: var(--tree-color);
+}
+.git-graph__row.is-selected .git-graph__rowbg {
+  fill: var(--accent-soft);
 }
 .git-graph__row.is-selected .git-graph__title {
-  color: var(--accent);
+  fill: var(--tree-color);
   font-weight: 600;
 }
-.git-graph__row.is-dimmed {
-  opacity: 0.45;
-}
-.git-graph__dot {
+/* 圆点 / 连线颜色逐泳道不同，由模板绑定，CSS 不再覆盖 */
+.git-graph__dot-ring {
   fill: var(--bg-surface);
-  stroke: var(--ink-3);
   stroke-width: 2;
 }
-.git-graph__dot.is-fork {
-  fill: var(--status-branch);
-  stroke: var(--status-branch);
-}
-.git-graph__dot.is-head {
-  fill: var(--accent);
-  stroke: var(--accent);
+.git-graph__head-ring {
+  fill: none;
+  stroke-width: 1.5;
 }
 .git-graph__sha {
-  fill: var(--accent);
   font-family: var(--font-mono);
   font-size: 12px;
 }
@@ -269,17 +397,26 @@ function select(node) {
 .git-graph__del {
   fill: var(--signal-error);
 }
-.git-graph__badge rect {
-  fill: none;
-  stroke: var(--accent);
+.git-graph__pill rect {
+  fill: var(--bg-sunken);
+  stroke: var(--line-base);
 }
-.git-graph__badge text {
-  fill: var(--accent);
+.git-graph__pill text {
+  fill: var(--ink-2);
   font-family: var(--font-mono);
   font-size: 11px;
 }
-.git-graph__fork {
+.git-graph__pill--ref rect {
+  fill: var(--accent-soft);
+  stroke: var(--tree-color);
+}
+.git-graph__pill--ref text {
+  fill: var(--tree-color);
+}
+.git-graph__pill--fork rect {
+  stroke: var(--status-branch);
+}
+.git-graph__pill--fork text {
   fill: var(--status-branch);
-  font-size: 11px;
 }
 </style>
