@@ -1,0 +1,129 @@
+---
+name: team-commit
+description: >-
+  多人协作管理平台的提交前检查与提交规范助手。只要涉及提交代码、commit、推送、
+  push、提 PR、合并请求、"把这次改动交上去"、"提交前先跑一遍"、"能不能直接推 main"，
+  就应该使用这个 skill。它会读取项目的 CI 定义，按同样的标准在本地复跑一遍检查
+  （Django 配置检查、迁移一致性、端到端烟测、前端构建、敏感信息扫描），校验 commit
+  message 是否符合 Conventional Commits，拦截直接提交 main 分支，并给出「feat 分支 +
+  PR」的正确路径与平台上的联动方式。
+---
+
+# 团队提交流程
+
+这个项目的提交有三条硬规则，违反任何一条都会在 CI 或主干保护上被挡下来。与其等 CI 报错，
+不如提交前在本地用同样的标准跑一遍 —— 这个 skill 就是把这件事标准化。
+
+## 三条规则（以及为什么）
+
+### 1. 不在 main 上提交，改动走 feat 分支 + PR
+
+主干 `main` 是受保护分支：GitHub 上勾了 "Require a pull request" 与 "Do not allow bypassing"，
+直推会被服务端拒绝；而且**只有走 PR 的提交才会在平台的提交树里留下 PR 记录**，代码工程域的
+分支进度、迁出点、需求单关联全靠这条链路。所以任何改动都先落到 `feat/*` 分支。
+
+分支命名建议带需求单号：`feat/STAR-1024-导出月报`，这样平台按 `--story=` 回填关联时一眼能对上。
+
+例外说明：把**已经评审过的 PR 合并回主干**时，main 上本来就会出现合并提交（merge commit 或
+rebase 后的提交），这是正常流程；这条规则拦的是「把还没走 PR 的开发改动直接提交到 main」。
+合并动作本身照常做，不需要为绕过检查而改写提交历史。
+
+### 2. commit message 遵循 Conventional Commits
+
+格式：`type(scope): 一句话描述`，type 取值 `feat` / `fix` / `docs` / `refactor` / `perf` /
+`test` / `chore` / `build` / `ci`。首行控制在 72 字符内。
+
+涉及需求单的改动，请在描述后面附上平台约定的序号：`--story=1024`。后端会从这个标记反查
+需求单并自动建立 commit ↔ 需求单关联，平台提交树上就会显示对应单号的徽标。
+
+### 3. 提交前跑通与 CI 相同的检查
+
+CI 定义在 `.github/workflows/ci.yml`，它就是唯一权威标准。下面的脚本会解析这个文件，
+把里面声明的步骤在本地复跑一遍，避免"本地能跑、CI 红了"。
+
+## 执行步骤
+
+### 第 1 步：确认在开发分支上
+
+```bash
+git rev-parse --abbrev-ref HEAD     # 期望 feat/* 或其他非主干分支
+```
+
+在 `main` 上就先 `git switch -c feat/<主题>`，别在主干上改代码。
+
+### 第 2 步：跑检查脚本
+
+```bash
+python .codebuddy/skills/team-commit/scripts/precommit_check.py
+```
+
+脚本会做四件事，并按 CI 的步骤清单逐项打印 `[PASS]` / `[FAIL]`：
+
+1. **读 CI 定义**：解析 `.github/workflows/ci.yml`，列出 CI 实际会跑的步骤，按需执行对应本地检查；
+   如果 CI 新增了脚本还没覆盖的步骤，会明确提示「本地脚本落后于 CI，请同步」。
+2. **分支校验**：当前分支是 `main` / `master` 直接判失败。
+3. **提交内容校验**：列出待提交文件，并校验 commit message 格式（可用 `--message` 传入准备写的
+   message，否则校验最近一次提交）。
+4. **实际跑检查**：后端 `check` / `makemigrations --check` / `migrate` / 演示数据 / 端到端烟测、
+   前端 `npm run build`、敏感信息扫描。
+
+退出码非 0 表示还有没过，先修再提交。
+
+### 第 3 步：写 commit message 并提交
+
+```bash
+git add -A
+git commit -m "feat(backend): 新增提交树接口并回填需求单关联 --story=1024"
+```
+
+### 第 4 步：推分支并开 PR
+
+```bash
+git push -u origin feat/STAR-1024-导出月报
+```
+
+推送后按仓库地址给出 PR 创建链接：
+
+```
+https://github.com/HermitWJ/Code-Development-Team-Collaboration-Management-Platform/compare/main...<分支名>?expand=1
+```
+
+合并方式选 **Rebase and merge** 或 **Squash and merge**（主干开了 linear history，merge commit 会被拒）。
+
+### 第 5 步：等 CI 绿了再合
+
+主干保护里勾了 "Require status checks to pass"，CI 没绿就合不进去。三个 check 分别是
+「后端 · 配置检查与端到端烟测」「前端 · 构建」「敏感信息扫描」。
+
+## 与平台代码工程域的联动
+
+平台只读接入远程仓库，成员 push 之后会自动同步，所以**分支名和 commit 标题直接决定平台上的呈现**：
+
+| 你的动作 | 平台上的效果 |
+| --- | --- |
+| 分支 `feat/STAR-1024-...` 从 main 切出 | 分支页出现这条分支，迁出点 = 它从 main 切出的那个提交 |
+| commit 标题带 `--story=1024` | 提交树上该节点显示 `STAR-1024` 徽标，需求单详情能反向看到这条提交 |
+| push 到远程 | webhook 触发同步，提交树与分支汇总自动更新（没配 webhook 时由定时校准兜底，最长延迟几分钟） |
+
+所以「改代码 → 推 feat 分支 → 开 PR → 合 main」这条链，和平台上的「分支树 / 迁出点 /
+需求单关联」是同一件事的两端：分支和标题写对了，平台上的进度才是准的。
+
+## 检查没过怎么办
+
+- **端到端烟测失败**：先看是哪一组检查挂了（脚本会打印组号与原因），本地复现：
+  `cd backend && DB_ENGINE=sqlite .venv/Scripts/python.exe smoke_test.py`。
+- **敏感信息扫描失败**：命中的是 `.github/scan/patterns.txt` 里的规则；真实凭据必须从代码和
+  文档里移除，改用环境变量注入。注意这个规则文件本身是豁免的，别把规则字面量抄进文档，
+  否则会自己命中自己。
+- **迁移一致性失败**（`makemigrations --check`）：模型改了但没生成迁移，跑
+  `python manage.py makemigrations` 补上，并把迁移文件一起提交。
+- **前端构建失败**：`npm run build`，报错会直接指出是哪个组件。
+
+## 常见请求的应对
+
+| 用户说 | 怎么做 |
+| --- | --- |
+| "帮我提交这些改动" | 先跑第 1、2 步，确认分支与检查，再按规范写 message 提交、推送并给 PR 链接 |
+| "直接推 main 行不行" | 不行，解释保护规则与平台提交树的需求，改走 feat 分支 + PR |
+| "CI 挂了帮我看看" | 打开对应 run 的日志定位失败的 job；本地按同样的命令复现 |
+| "这个 commit message 行不行" | 用脚本的 message 校验，或按上面的格式规范判断 |
