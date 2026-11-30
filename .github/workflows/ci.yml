@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: 后端 · 配置检查与端到端烟测
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DB_ENGINE: sqlite
+      # sqlite 烟测要断言「上传的图片能访问」，需要 Django 直接托管 MEDIA_ROOT；
+      # 生产环境由 Nginx 托管，所以线上仍然是 false
+      DJANGO_DEBUG: "true"
+      DJANGO_SECRET_KEY: ci-only-not-a-real-secret
+      DEMO_PASSWORD: demo12345
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Django 配置检查
+        run: python manage.py check
+
+      - name: 迁移文件与模型一致性
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: 应用迁移
+        run: python manage.py migrate --noinput
+
+      - name: 灌入演示数据
+        run: python seed_demo.py
+
+      - name: 端到端烟测
+        run: python smoke_test.py
+
+  frontend:
+    name: 前端 · 构建
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建
+        run: npm run build
+
+  sensitive:
+    name: 敏感信息扫描
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 扫描密钥、私钥与内网信息
+        run: |
+          fail=0
+          if git grep -nEI '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{24,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' -- .; then
+            echo "::error::检测到疑似密钥或私钥"
+            fail=1
+          fi
+          if git grep -nEI '(@tencent\.com|woa\.com|hermithe@|192\.168\.[0-9]+\.[0-9]+)' -- .; then
+            echo "::error::检测到内网域名、内部邮箱或内网地址"
+            fail=1
+          fi
+          if [ "$fail" != "0" ]; then
+            exit 1
+          fi
+          echo "未发现敏感信息"
