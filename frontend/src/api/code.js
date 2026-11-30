@@ -23,4 +23,18 @@ export const codeApi = {
     }),
   syncBranch: (teamId, data) =>
     request(`/teams/${teamId}/code/sync-branch/`, { method: 'POST', data }),
+  branches: (teamId, params) =>
+    request(`/teams/${teamId}/code/branches/`, { params }),
+  graph: (teamId, params) =>
+    request(`/teams/${teamId}/code/graph/`, { params }),
+  commitDiff: (teamId, sha, projectId) =>
+    request(`/teams/${teamId}/code/commits/${sha}/diff/`, {
+      params: { project_id: projectId || 0 },
+    }),
+  syncNow: (teamId, data) =>
+    request(`/teams/${teamId}/code/sync/`, { method: 'POST', data }),
+  inspectRepo: (teamId, data) =>
+    request(`/teams/${teamId}/code/projects/inspect/`, { method: 'POST', data }),
+  previewRepo: (teamId, data) =>
+    request(`/teams/${teamId}/code/projects/preview/`, { method: 'POST', data }),
 }

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import GitGraph from '../../components/GitGraph.vue'
 import { codeApi } from '../../api/code'
 import { repoLinks } from '../../config/constants'
 import { useProjectStore } from '../../stores/project'
@@ -22,9 +23,23 @@ const editingId = ref(null)
 const busy = ref(false)
 const formError = ref('')
 
+// 仓库连通性检查与提交树预览
+const inspectBusy = ref(false)
+const inspectError = ref('')
+const repoBranches = ref([])
+const previewBusy = ref(false)
+const previewNodes = ref([])
+const previewOpen = ref(false)
+
 const emptyForm = () => ({
-  name: '', slug: '', repo_url: '', main_branch: 'main',
-  local_repo_path: '', description: '',
+  name: '',
+  slug: '',
+  repo_url: '',
+  clone_url: '',
+  main_branch: 'main',
+  local_repo_path: '',
+  description: '',
+  sync_enabled: false,
 })
 const form = ref(emptyForm())
 
@@ -54,21 +69,80 @@ function startEdit(row) {
     name: row.name,
     slug: row.slug,
     repo_url: row.repo_url || '',
+    clone_url: row.clone_url || '',
     main_branch: row.main_branch || 'main',
     local_repo_path: row.local_repo_path || '',
     description: row.description || '',
+    sync_enabled: !!row.sync_enabled,
   }
   formError.value = ''
+  inspectError.value = ''
+  repoBranches.value = []
+  previewNodes.value = []
+  previewOpen.value = false
 }
 
 function resetForm() {
   editingId.value = null
   form.value = emptyForm()
   formError.value = ''
+  inspectError.value = ''
+  repoBranches.value = []
+  previewNodes.value = []
+  previewOpen.value = false
 }
 
 async function refreshProjectContext() {
   await project.loadProjects(teamId.value)
+}
+
+async function inspectRepo() {
+  if (!form.value.repo_url.trim()) {
+    inspectError.value = '请先填写仓库地址'
+    return
+  }
+  inspectBusy.value = true
+  inspectError.value = ''
+  repoBranches.value = []
+  previewNodes.value = []
+  previewOpen.value = false
+  try {
+    const result = await codeApi.inspectRepo(teamId.value, {
+      repo_url: form.value.repo_url.trim(),
+    })
+    repoBranches.value = result.branches || []
+    toast.notify(`仓库可达，远端分支 ${repoBranches.value.length} 个`)
+  } catch (err) {
+    inspectError.value = err.message
+  } finally {
+    inspectBusy.value = false
+  }
+}
+
+async function previewTree() {
+  if (!form.value.repo_url.trim()) {
+    inspectError.value = '请先填写仓库地址'
+    return
+  }
+  previewBusy.value = true
+  inspectError.value = ''
+  try {
+    const result = await codeApi.previewRepo(teamId.value, {
+      repo_url: form.value.repo_url.trim(),
+      branch: form.value.main_branch || 'main',
+    })
+    previewNodes.value = result.nodes || []
+    previewOpen.value = true
+  } catch (err) {
+    inspectError.value = err.message
+  } finally {
+    previewBusy.value = false
+  }
+}
+
+function pickBranch(name) {
+  form.value.main_branch = name
+  previewOpen.value = false
 }
 
 async function submit() {
@@ -83,6 +157,7 @@ async function submit() {
       ...form.value,
       name: form.value.name.trim(),
       repo_url: form.value.repo_url.trim(),
+      clone_url: form.value.clone_url.trim(),
       main_branch: form.value.main_branch.trim() || 'main',
       local_repo_path: form.value.local_repo_path.trim(),
     }
@@ -196,8 +271,17 @@ function viewCommits(row) {
               </div>
             </div>
             <div class="meta-grid__full">
-              <div class="meta-grid__key">本地仓库路径（可选，用于同步 commit）</div>
-              <div class="meta-grid__value u-mono">{{ row.local_repo_path || '未配置' }}</div>
+              <div class="meta-grid__key">克隆地址（私有仓库可选，用只读 Deploy Key）</div>
+              <div class="meta-grid__value u-mono">{{ row.clone_url || '与仓库地址相同' }}</div>
+            </div>
+            <div class="meta-grid__full">
+              <div class="meta-grid__key">定时同步</div>
+              <div class="meta-grid__value">
+                {{ row.sync_enabled ? '已开启（定时校准分支 head）' : '未开启' }}
+                <span v-if="row.webhook_token" class="u-mono project__webhook">
+                  · webhook /api/v1/webhooks/git/{{ row.webhook_token }}
+                </span>
+              </div>
             </div>
           </div>
           <div class="card__actions">
@@ -238,10 +322,44 @@ function viewCommits(row) {
             class="underline-input u-mono"
             placeholder="https://github.com/org/repo.git"
           />
+          <div class="field__hint">填完可以先「检查仓库」，确认能连通并看到远端分支</div>
+          <div class="inspect-actions">
+            <button class="btn btn--sm" :disabled="inspectBusy" @click="inspectRepo">
+              {{ inspectBusy ? '检查中…' : '检查仓库' }}
+            </button>
+            <button class="btn btn--sm" :disabled="previewBusy" @click="previewTree">
+              {{ previewBusy ? '读取中…' : '预览提交树' }}
+            </button>
+          </div>
+          <div v-if="inspectError" class="field__error">{{ inspectError }}</div>
+          <div v-if="repoBranches.length" class="branch-picker">
+            <span class="u-label">远端分支</span>
+            <button
+              v-for="item in repoBranches"
+              :key="item.name"
+              class="btn btn--quiet btn--sm u-mono"
+              @click="pickBranch(item.name)"
+            >
+              {{ item.name }}
+            </button>
+          </div>
+        </div>
+        <div v-if="previewOpen" class="preview-box">
+          <div class="u-label">预览：{{ form.main_branch }} 最近提交</div>
+          <GitGraph :nodes="previewNodes" />
         </div>
         <div class="field">
           <label class="field__label">main 分支</label>
           <input v-model="form.main_branch" class="underline-input u-mono" placeholder="main" />
+        </div>
+        <div class="field">
+          <label class="field__label">克隆地址（可选）</label>
+          <input
+            v-model="form.clone_url"
+            class="underline-input u-mono"
+            placeholder="git@github.com:org/repo.git"
+          />
+          <div class="field__hint">私有仓库填带只读 Deploy Key 的 SSH 地址；只读，不写回</div>
         </div>
         <div class="field">
           <label class="field__label">本地仓库路径（可选）</label>
@@ -251,6 +369,13 @@ function viewCommits(row) {
             placeholder="D:/repos/star-web"
           />
           <div class="field__hint">配置后可在需求单详情按 main..开发分支 同步真实 commit</div>
+        </div>
+        <div class="field">
+          <label class="u-label field__label-inline">
+            <input v-model="form.sync_enabled" type="checkbox" />
+            参与定时同步校准
+          </label>
+          <div class="field__hint">开启后，worker 会定期比对远端分支 head，把漏掉的事件补齐</div>
         </div>
         <div class="field">
           <label class="field__label">说明</label>
@@ -286,8 +411,13 @@ function viewCommits(row) {
 .page__head-right { display: flex; align-items: center; gap: var(--space-3); }
 .page__count { font-size: var(--fs-h2); font-weight: 600; }
 .page__rule { height: 2px; background: var(--line-base); margin-bottom: var(--space-8); }
-.grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: var(--space-6); }
-.projects { display: flex; flex-direction: column; gap: var(--space-6); }
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  gap: var(--gutter);
+  align-items: start;
+}
+.projects { display: flex; flex-direction: column; gap: var(--space-4); }
 .card {
   border: 1px solid var(--line-base);
   background: var(--bg-surface);
@@ -300,27 +430,60 @@ function viewCommits(row) {
   gap: var(--space-3);
   padding-bottom: var(--space-4);
   border-bottom: 1px solid var(--line-hair);
-  margin-bottom: var(--space-4);
 }
 .card__title { font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: 600; }
+.project__slug { font-size: var(--fs-label); color: var(--ink-3); }
+.project__desc { margin-top: var(--space-3); }
+.project__repo { overflow-wrap: anywhere; }
+.project__webhook { color: var(--ink-3); font-size: 11px; overflow-wrap: anywhere; }
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+.meta-grid__full { grid-column: 1 / -1; }
+.meta-grid__key { font-size: var(--fs-label); color: var(--ink-3); margin-bottom: var(--space-1); }
+.meta-grid__value { font-size: var(--fs-body); overflow-wrap: anywhere; }
 .card__actions {
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin-top: var(--space-6);
+  margin-top: var(--space-5);
   padding-top: var(--space-4);
   border-top: 1px solid var(--line-hair);
 }
-.project__slug { color: var(--ink-3); }
-.project__desc { margin-bottom: var(--space-4); }
-.project__repo { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project__repo a { color: var(--accent); }
-.meta-grid__full { grid-column: 1 / -1; }
-.form-card { align-self: start; }
-.empty-card { padding: var(--space-8); }
-@media (max-width: 992px) {
-  .grid { grid-template-columns: 1fr; }
-  .page__head { flex-direction: column; align-items: flex-start; }
+.form-card { position: sticky; top: var(--space-6); }
+.field { margin-bottom: var(--space-5); }
+.field__label { display: block; font-size: var(--fs-label); color: var(--ink-2); margin-bottom: var(--space-2); }
+.field__label em { color: var(--signal-error); font-style: normal; }
+.field__label-inline { display: flex; align-items: center; gap: var(--space-2); }
+.field__hint { margin-top: var(--space-2); font-size: var(--fs-label); color: var(--ink-3); }
+.field__error { margin-top: var(--space-2); color: var(--signal-error); font-size: var(--fs-label); }
+.underline-input {
+  width: 100%;
+  padding: var(--space-2) 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-base);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-body);
+}
+.underline-input:focus { outline: none; border-bottom-color: var(--accent); }
+.inspect-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
+.branch-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  align-items: center;
+}
+.preview-box { margin-bottom: var(--space-5); }
+.preview-box .u-label { display: block; margin-bottom: var(--space-2); }
+.empty-card { padding: var(--space-8); text-align: center; }
+@media (max-width: 1080px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .form-card { position: static; }
 }
 </style>

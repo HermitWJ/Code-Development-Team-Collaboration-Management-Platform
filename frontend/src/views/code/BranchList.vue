@@ -16,25 +16,30 @@ const toast = useToastStore()
 
 const teamId = computed(() => Number(route.params.teamId) || 0)
 const projects = ref([])
-const commits = ref([])
+const branchRows = ref([])
+const commitRows = ref([])
 const loading = ref(false)
 const error = ref('')
+const busyBranch = ref('')
 
 async function load() {
   if (!teamId.value || !project.currentProjectId) {
-    commits.value = []
+    branchRows.value = []
+    commitRows.value = []
     error.value = ''
     loading.value = false
     return
   }
   loading.value = true
   try {
-    const [projectRows, commitRows] = await Promise.all([
+    const [projectRows, branchData, commitData] = await Promise.all([
       codeApi.projects(teamId.value),
+      codeApi.branches(teamId.value, { project_id: project.currentProjectId }),
       codeApi.commits(teamId.value, { project_id: project.currentProjectId }),
     ])
     projects.value = projectRows
-    commits.value = commitRows.results || []
+    branchRows.value = branchData.results || []
+    commitRows.value = commitData.results || []
     error.value = ''
   } catch (err) {
     error.value = err.message
@@ -48,42 +53,27 @@ watch(() => team.epoch, load)
 watch(() => project.epoch, load)
 
 const groups = computed(() => {
-  const map = new Map()
-  for (const row of commits.value) {
-    if (!map.has(row.branch_name)) {
-      map.set(row.branch_name, {
-        branch: row.branch_name,
-        base: row.base_branch,
-        project_id: row.project,
-        project_name: row.project_name,
-        storyIds: new Map(),
-        rows: [],
-      })
-    }
-    const group = map.get(row.branch_name)
-    group.rows.push(row)
-    if (row.story) group.storyIds.set(row.story_no, row.story)
-  }
-  return [...map.values()]
-    .map((group) => {
-      const repo = projects.value.find((row) => row.id === group.project_id)
-      return {
-        ...group,
-        stories: [...group.storyIds].map(([storyNo, id]) => ({ storyNo, id })),
-        total: group.rows.length,
-        additions: group.rows.reduce((sum, row) => sum + row.additions, 0),
-        deletions: group.rows.reduce((sum, row) => sum + row.deletions, 0),
-        files_changed: group.rows.reduce((sum, row) => sum + row.files_changed, 0),
-        authors: new Set(group.rows.map((row) => row.author).filter(Boolean)).size,
-        latest: group.rows
-          .map((row) => row.committed_at)
-          .filter(Boolean)
-          .sort()
-          .slice(-1)[0] || '',
-        links: repoLinks(repo?.repo_url || '', group.branch, group.base),
+  const projectRow = projects.value.find((row) => row.id === project.currentProjectId)
+  return branchRows.value.map((branch) => {
+    const commits = commitRows.value.filter((row) => row.branch_name === branch.name)
+    const stories = []
+    const seen = new Set()
+    for (const row of commits) {
+      if (row.story && row.story_no && !seen.has(row.story_no)) {
+        seen.add(row.story_no)
+        stories.push({ storyNo: row.story_no, id: row.story })
       }
-    })
-    .sort((left, right) => left.branch.localeCompare(right.branch))
+    }
+    return {
+      ...branch,
+      stories,
+      authors: new Set(commits.map((row) => row.author).filter(Boolean)).size,
+      additions: commits.reduce((sum, row) => sum + row.additions, 0),
+      deletions: commits.reduce((sum, row) => sum + row.deletions, 0),
+      files_changed: commits.reduce((sum, row) => sum + row.files_changed, 0),
+      links: repoLinks(projectRow?.repo_url || '', branch.name, branch.base_branch),
+    }
+  })
 })
 
 function viewCommits(branch) {
@@ -102,6 +92,23 @@ function viewStory(storyId) {
   })
 }
 
+async function syncNow(branch) {
+  busyBranch.value = branch.name
+  try {
+    const result = await codeApi.syncNow(teamId.value, {
+      project_id: project.currentProjectId,
+      branch_name: branch.name,
+    })
+    const fork = result.fork_point ? result.fork_point.slice(0, 8) : '—'
+    toast.notify(`同步完成：新增 ${result.created} 条 commit，迁出点 ${fork}`)
+    await load()
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  } finally {
+    busyBranch.value = ''
+  }
+}
+
 function retry() {
   load().catch((err) => toast.notify(err.message, { tone: 'error' }))
 }
@@ -114,7 +121,7 @@ function retry() {
         <nav class="u-label page__crumb">协作平台 / 代码工程 / 分支查看</nav>
         <h1 class="display">分支查看</h1>
         <p class="u-muted page__lead">
-          只展示当前项目下的开发分支，按相对 main 基线的新增提交汇总。
+          每条开发分支记录它从基线切出的位置（迁出点）与当前 head，只统计基线之后的新增提交。
         </p>
       </div>
       <div class="page__head-right">
@@ -131,28 +138,52 @@ function retry() {
       <div class="state-block__desc">{{ error }}</div>
       <button class="btn" @click="retry">重试加载</button>
     </div>
+
     <div v-else-if="!project.currentProjectId" class="state-block">
       <div class="state-block__title">还没有选择项目</div>
       <div class="state-block__desc">请在顶部下拉选择项目，分支数据按项目隔离。</div>
     </div>
+
     <div v-else-if="loading && !groups.length" class="state-block">
       <div class="state-block__desc">正在汇总当前项目的开发分支…</div>
     </div>
+
     <div v-else-if="!groups.length" class="state-block">
-      <div class="state-block__title">当前项目还没有分支提交记录</div>
+      <div class="state-block__title">当前项目还没有分支记录</div>
       <div class="state-block__desc">
-        在需求单上绑定开发分支并导入或同步 commit 后，这里会出现分支汇总。
+        仓库接入并完成首次同步后，这里会出现分支、迁出点与同步状态。
       </div>
     </div>
 
     <div v-else class="branch-list">
-      <section v-for="group in groups" :key="group.branch" class="card branch">
+      <section v-for="group in groups" :key="group.name" class="card branch">
         <div class="card__head">
           <div>
-            <h2 class="card__title u-mono">{{ group.branch }}</h2>
-            <span class="u-label">基线 {{ group.base }} · 项目 {{ group.project_name }}</span>
+            <h2 class="card__title u-mono">{{ group.name }}</h2>
+            <span class="u-label">基线 {{ group.base_branch }}</span>
           </div>
-          <span class="u-label">{{ group.total }} commit</span>
+          <span class="u-label">{{ group.commit_count }} commit</span>
+        </div>
+
+        <div class="fork-row">
+          <div class="fork-row__item">
+            <span class="u-label">迁出点</span>
+            <span class="u-mono fork-row__sha">{{ group.fork_short_sha || '—' }}</span>
+          </div>
+          <div class="fork-row__item">
+            <span class="u-label">HEAD</span>
+            <span class="u-mono fork-row__sha">{{ group.head_short_sha || '—' }}</span>
+          </div>
+          <div class="fork-row__item">
+            <span class="u-label">同步状态</span>
+            <span class="fork-row__status" :class="`is-${group.last_sync_status}`">
+              {{ group.status_label }}
+            </span>
+          </div>
+          <div class="fork-row__item">
+            <span class="u-label">上次同步</span>
+            <span class="u-mono">{{ group.last_synced_at ? formatTime(group.last_synced_at) : '—' }}</span>
+          </div>
         </div>
 
         <div class="kpi-row">
@@ -160,7 +191,6 @@ function retry() {
           <div><span class="u-label">删除行</span><span class="u-num kpi del">−{{ group.deletions }}</span></div>
           <div><span class="u-label">变更文件</span><span class="u-num kpi">{{ group.files_changed }}</span></div>
           <div><span class="u-label">参与作者</span><span class="u-num kpi">{{ group.authors }}</span></div>
-          <div><span class="u-label">最近提交</span><span class="u-mono kpi">{{ formatTime(group.latest) }}</span></div>
         </div>
 
         <div v-if="group.stories.length" class="story-row">
@@ -175,14 +205,26 @@ function retry() {
           </button>
         </div>
 
+        <p v-if="group.last_sync_message" class="u-muted sync-error">
+          {{ group.last_sync_message }}
+        </p>
+
         <div class="card__actions">
           <a v-if="group.links.branch" :href="group.links.branch" target="_blank" rel="noopener" class="btn btn--sm">
             打开分支 ↗
           </a>
           <a v-if="group.links.compare" :href="group.links.compare" target="_blank" rel="noopener" class="btn btn--sm">
-            对比 {{ group.base }}...{{ group.branch }} ↗
+            对比 {{ group.base_branch }}...{{ group.name }} ↗
           </a>
-          <button class="btn btn--primary btn--sm" @click="viewCommits(group.branch)">查看提交</button>
+          <button
+            v-if="team.canManage"
+            class="btn btn--sm"
+            :disabled="busyBranch === group.name"
+            @click="syncNow(group)"
+          >
+            {{ busyBranch === group.name ? '同步中…' : '立即同步' }}
+          </button>
+          <button class="btn btn--primary btn--sm" @click="viewCommits(group.name)">查看提交树</button>
         </div>
       </section>
     </div>
@@ -223,9 +265,22 @@ function retry() {
   border-bottom: 1px solid var(--line-hair);
 }
 .card__title { font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: 600; }
+.fork-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--line-hair);
+}
+.fork-row__item { display: flex; flex-direction: column; gap: var(--space-1); }
+.fork-row__sha { font-size: var(--fs-body); }
+.fork-row__status { font-size: var(--fs-body); }
+.fork-row__status.is-ok { color: var(--status-released); }
+.fork-row__status.is-failed { color: var(--signal-error); }
+.fork-row__status.is-pending { color: var(--ink-3); }
 .kpi-row {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-4);
   padding: var(--space-6) 0;
 }
@@ -241,6 +296,7 @@ function retry() {
   padding: var(--space-3) 0;
   border-top: 1px solid var(--line-hair);
 }
+.sync-error { margin-top: var(--space-3); color: var(--signal-error); font-size: var(--fs-label); }
 .card__actions {
   display: flex;
   justify-content: flex-end;

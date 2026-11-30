@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import GitGraph from '../../components/GitGraph.vue'
 import { codeApi } from '../../api/code'
 import { formatTime, repoLinks } from '../../config/constants'
 import { useProjectStore } from '../../stores/project'
@@ -30,29 +31,82 @@ const importForm = ref({
   raw: '',
 })
 
-const branches = computed(() => [
-  ...new Set(rows.value.map((row) => row.branch_name).filter(Boolean)),
-].sort())
+// 树图状态：分支实体（迁出点 / head / 同步结果）来自 /code/branches/
+const branchRows = ref([])
+const graph = ref({
+  nodes: [],
+  fork_point: '',
+  head: '',
+  status: 'pending',
+  synced_at: '',
+  truncated: false,
+})
+const graphLoading = ref(false)
+const view = ref('graph')
+const selectedSha = ref('')
+
+const branches = computed(() => {
+  const names = branchRows.value.map((row) => row.name)
+  if (names.length) return names
+  return [...new Set(rows.value.map((row) => row.branch_name).filter(Boolean))].sort()
+})
+
+const currentBranch = computed(
+  () => branchRows.value.find((row) => row.name === filters.value.branch) || null
+)
 
 async function load() {
   if (!teamId.value) return
   loading.value = true
   try {
-    const [data, projectRows] = await Promise.all([
+    const [data, projectRows, branchData] = await Promise.all([
       codeApi.commits(teamId.value, {
         ...filters.value,
         project_id: project.currentProjectId || 0,
       }),
       codeApi.projects(teamId.value),
+      codeApi
+        .branches(teamId.value, { project_id: project.currentProjectId || 0 })
+        .catch(() => ({ results: [] })),
     ])
     rows.value = data.results || []
     summary.value = data.summary || summary.value
     projects.value = projectRows
+    branchRows.value = branchData.results || []
+    if (!filters.value.branch && branchRows.value.length === 1) {
+      filters.value.branch = branchRows.value[0].name
+    }
     error.value = ''
+    await loadGraph()
   } catch (err) {
     error.value = err.message
   } finally {
     loading.value = false
+  }
+}
+
+async function loadGraph() {
+  if (!teamId.value || !project.currentProjectId || !filters.value.branch) {
+    graph.value = {
+      nodes: [],
+      fork_point: '',
+      head: '',
+      status: 'pending',
+      synced_at: '',
+      truncated: false,
+    }
+    return
+  }
+  graphLoading.value = true
+  try {
+    graph.value = await codeApi.graph(teamId.value, {
+      project_id: project.currentProjectId,
+      branch: filters.value.branch,
+    })
+  } catch (err) {
+    error.value = err.message
+  } finally {
+    graphLoading.value = false
   }
 }
 
@@ -81,9 +135,11 @@ function commitLink(row) {
 }
 
 function openDetail(row) {
+  selectedSha.value = row.sha
   router.push({
     name: 'code-commit-detail',
     params: { teamId: teamId.value, sha: row.sha },
+    query: { project_id: project.currentProjectId },
   })
 }
 
@@ -163,7 +219,7 @@ async function syncFromLocal() {
         <nav class="u-label page__crumb">协作平台 / 代码工程 / 代码提交</nav>
         <h1 class="display">代码提交</h1>
         <p class="u-muted page__lead">
-          只展示当前项目下的提交记录；点短 SHA 进入 commit 详情。
+          按分支展示相对基线的提交树；从迁出点起算，节点可点开看变更内容。
         </p>
       </div>
       <div class="page__head-right">
@@ -211,8 +267,8 @@ async function syncFromLocal() {
     </section>
 
     <div class="filter-row">
-      <select v-model="filters.branch" class="underline-select" @change="load">
-        <option value="">全部分支</option>
+      <select v-model="filters.branch" class="underline-select" @change="loadGraph">
+        <option value="">选择分支</option>
         <option v-for="branch in branches" :key="branch" :value="branch">{{ branch }}</option>
       </select>
       <input
@@ -222,6 +278,22 @@ async function syncFromLocal() {
         @keyup.enter="load"
       />
       <button class="btn btn--sm" @click="load">筛选</button>
+      <div class="view-switch">
+        <button
+          class="btn btn--sm"
+          :class="{ 'btn--primary': view === 'graph' }"
+          @click="view = 'graph'"
+        >
+          提交树
+        </button>
+        <button
+          class="btn btn--sm"
+          :class="{ 'btn--primary': view === 'table' }"
+          @click="view = 'table'"
+        >
+          明细表
+        </button>
+      </div>
     </div>
 
     <div v-if="error" class="state-block">
@@ -229,13 +301,57 @@ async function syncFromLocal() {
       <div class="state-block__desc">{{ error }}</div>
       <button class="btn" @click="load">重试加载</button>
     </div>
-    <div v-else-if="!project.currentProjectId" class="state-block">
-      <div class="state-block__title">还没有选择项目</div>
-      <div class="state-block__desc">请在顶部下拉选择项目，提交记录按项目隔离。</div>
-    </div>
+
+    <template v-else-if="view === 'graph'">
+      <div v-if="!project.currentProjectId" class="state-block">
+        <div class="state-block__title">还没有选择项目</div>
+        <div class="state-block__desc">请在顶部下拉选择项目，提交记录按项目隔离。</div>
+      </div>
+
+      <div v-else-if="!filters.branch" class="state-block">
+        <div class="state-block__title">请选择一条开发分支</div>
+        <div class="state-block__desc">
+          分支列表来自已同步的仓库；在「分支查看」页点「查看提交树」也会直接跳到这里。
+        </div>
+      </div>
+
+      <template v-else>
+        <div v-if="currentBranch" class="branch-meta">
+          <span class="u-label">基线 {{ currentBranch.base_branch }}</span>
+          <span class="u-label">
+            迁出点 <span class="u-mono">{{ currentBranch.fork_short_sha || '—' }}</span>
+          </span>
+          <span class="u-label">
+            HEAD <span class="u-mono">{{ currentBranch.head_short_sha || '—' }}</span>
+          </span>
+          <span class="u-label">{{ currentBranch.commit_count }} commit</span>
+          <span class="u-label">
+            同步 {{ currentBranch.status_label }}
+            <template v-if="currentBranch.last_synced_at">
+              · {{ formatTime(currentBranch.last_synced_at) }}
+            </template>
+          </span>
+        </div>
+
+        <GitGraph
+          :nodes="graph.nodes"
+          :fork-point="graph.fork_point"
+          :head="graph.head"
+          :selected="selectedSha"
+          :loading="graphLoading"
+          @select="openDetail"
+        />
+
+        <p v-if="graph.truncated" class="u-muted graph-hint">
+          只显示最近 500 条提交，更早的请用「明细表」筛选。
+        </p>
+      </template>
+    </template>
+
     <div v-else-if="loading && !rows.length" class="state-block">
       <div class="state-block__desc">正在读取当前项目的 commit 记录…</div>
     </div>
+
     <div v-else-if="!rows.length" class="state-block">
       <div class="state-block__title">当前项目没有提交记录</div>
       <div class="state-block__desc">调整筛选条件，或先在上方导入 / 同步 commit。</div>
@@ -328,7 +444,6 @@ async function syncFromLocal() {
 }
 .card__head {
   display: flex;
-  align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
   padding-bottom: var(--space-4);
@@ -356,6 +471,16 @@ async function syncFromLocal() {
   margin-bottom: var(--space-6);
 }
 .filter-row .underline-select { max-width: 220px; }
+.view-switch { display: flex; gap: var(--space-2); margin-left: auto; }
+.branch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  margin-bottom: var(--space-3);
+  border-top: 1px solid var(--line-hair);
+}
+.graph-hint { margin-top: var(--space-3); font-size: var(--fs-label); }
 .commit-table { min-width: 1000px; }
 .commit-table tbody td { height: 48px; }
 .sha-btn {

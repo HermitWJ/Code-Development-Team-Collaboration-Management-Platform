@@ -16,6 +16,12 @@ const detail = ref(null)
 const loading = ref(false)
 const error = ref('')
 
+// 变更内容：实时从镜像仓库取，不落库
+const diff = ref({ files: [], binary_files: 0 })
+const diffLoading = ref(false)
+const diffError = ref('')
+const openFiles = ref({})
+
 async function load() {
   if (!teamId.value || !sha.value) return
   loading.value = true
@@ -33,8 +39,35 @@ async function load() {
   }
 }
 
-onMounted(load)
-watch([sha, () => project.epoch], load)
+async function loadDiff() {
+  if (!teamId.value || !sha.value) return
+  diffLoading.value = true
+  diffError.value = ''
+  try {
+    diff.value = await codeApi.commitDiff(
+      teamId.value,
+      sha.value,
+      project.currentProjectId
+    )
+  } catch (err) {
+    diffError.value = err.message
+  } finally {
+    diffLoading.value = false
+  }
+}
+
+onMounted(() => {
+  load()
+  loadDiff()
+})
+watch([sha, () => project.epoch], () => {
+  load()
+  loadDiff()
+})
+
+function toggleFile(path) {
+  openFiles.value = { ...openFiles.value, [path]: !openFiles.value[path] }
+}
 
 function openStory() {
   if (!detail.value?.story_brief?.id) return
@@ -67,6 +100,7 @@ function openStory() {
       <div class="state-block__desc">{{ error }}</div>
       <button class="btn" @click="load">重试加载</button>
     </div>
+
     <div v-else-if="loading && !detail" class="state-block">
       <div class="state-block__desc">正在读取 commit 详情…</div>
     </div>
@@ -117,6 +151,18 @@ function openStory() {
               {{ detail.files_changed }} 个文件
             </div>
           </div>
+          <div>
+            <div class="meta-grid__key">父提交</div>
+            <div class="meta-grid__value u-mono">
+              {{ (detail.parents || []).length ? detail.parents.map((p) => p.slice(0, 8)).join(' / ') : '—' }}
+            </div>
+          </div>
+          <div>
+            <div class="meta-grid__key">迁出点</div>
+            <div class="meta-grid__value u-mono">
+              {{ detail.fork_point_sha ? detail.fork_point_sha.slice(0, 8) : '—' }}
+            </div>
+          </div>
         </div>
 
         <div class="card__actions">
@@ -135,11 +181,44 @@ function openStory() {
         </div>
       </section>
 
+      <section class="card">
+        <div class="card__head">
+          <h2 class="card__title">变更内容</h2>
+          <span class="u-label">
+            {{ diff.files.length }} 个文件
+            <template v-if="diff.binary_files">· {{ diff.binary_files }} 个二进制</template>
+          </span>
+        </div>
+
+        <div v-if="diffLoading" class="u-muted">正在读取变更内容…</div>
+        <div v-else-if="diffError" class="u-muted">
+          {{ diffError }}（镜像仓库尚未同步该 commit 时会这样）
+        </div>
+        <div v-else-if="!diff.files.length" class="u-muted">
+          暂时取不到变更内容；平台只在同步时记录标题与统计，diff 实时从镜像仓库读取。
+        </div>
+
+        <div v-else class="diff-list">
+          <div v-for="file in diff.files" :key="file.path" class="diff-file">
+            <button class="diff-file__head" @click="toggleFile(file.path)">
+              <span class="u-mono diff-file__path">{{ file.path }}</span>
+              <span class="diff-file__stat">
+                <span class="add">+{{ file.additions }}</span> /
+                <span class="del">−{{ file.deletions }}</span>
+              </span>
+              <span v-if="file.binary" class="u-label">二进制</span>
+              <span class="u-label">{{ openFiles[file.path] ? '收起' : '展开' }}</span>
+            </button>
+            <pre v-if="openFiles[file.path] && file.patch" class="diff-patch">{{ file.patch }}</pre>
+          </div>
+        </div>
+      </section>
+
       <section class="card note">
         <div class="u-label">数据来源</div>
         <p class="u-muted">
-          这里的记录来自当前项目下开发分支相对 main 基线的新增提交：可批量导入，或在项目配置本地仓库路径后按
-          <span class="u-mono">git log main..分支</span> 同步。外链按项目仓库地址生成，不连接远程、不保存凭证。
+          记录来自当前项目下开发分支相对基线的新增提交：平台自动同步（webhook / 定时校准）或手工导入；
+          diff 实时从服务器上的镜像仓库读取，<strong>不入库</strong>，所以平台数据库里不保存成员源码。
         </p>
       </section>
     </template>
@@ -193,20 +272,61 @@ function openStory() {
   white-space: pre-wrap;
   color: var(--ink-2);
 }
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+  margin-bottom: var(--space-6);
+}
+.meta-grid__key {
+  font-size: var(--fs-label);
+  color: var(--ink-3);
+  margin-bottom: var(--space-1);
+}
+.meta-grid__value { font-size: var(--fs-body); }
 .card__actions {
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin-top: var(--space-8);
   padding-top: var(--space-4);
   border-top: 1px solid var(--line-hair);
 }
 .card__actions a { text-decoration: none; }
 .add { color: var(--status-released); }
 .del { color: var(--signal-error); }
+.diff-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.diff-file { border-bottom: 1px solid var(--line-hair); padding-bottom: var(--space-2); }
+.diff-file__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-2) 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+.diff-file__head:hover .diff-file__path { color: var(--accent); }
+.diff-file__path { flex: 1 1 auto; font-size: var(--fs-mono); overflow-wrap: anywhere; }
+.diff-file__stat { font-family: var(--font-mono); font-size: var(--fs-label); }
+.diff-patch {
+  margin: var(--space-2) 0 var(--space-3);
+  padding: var(--space-3);
+  background: var(--bg-sunken);
+  border: 1px solid var(--line-hair);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-2);
+  overflow-x: auto;
+  white-space: pre;
+}
 .note p { margin-top: var(--space-2); line-height: 1.7; }
 @media (max-width: 992px) {
+  .meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .page__head { flex-direction: column; align-items: flex-start; }
 }
 </style>
