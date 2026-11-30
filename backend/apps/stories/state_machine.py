@@ -1,10 +1,15 @@
-"""无评审状态机：转移矩阵只在服务端这一份，前端可用动作由接口返回。"""
+"""无评审状态机：转移矩阵只在服务端这一份，前端可用动作由接口返回。
+
+权限口径（2026-11-30 调整）：
+- 需求单负责人（assignee）可以推进自己负责的单子，管理员保留兜底能力；
+- 「验收通过 / 验收打回」只由团队负责人（owner）执行，管理员与验收负责人不再有发布权。
+"""
 
 from apps.teams.models import TeamMember
 
 MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
-# 验收负责人只负责「待验收」的通过与打回；owner/admin 保留兜底能力
-ACCEPT_ROLES = MANAGER_ROLES | {TeamMember.ROLE_ACCEPTOR}
+# 验收环节只认团队负责人：owner 能发布，admin 与验收负责人都不行
+OWNER_ROLES = {TeamMember.ROLE_OWNER}
 TERMINAL_STATUSES = {"released", "cancelled"}
 MAIN_STATUSES = [
     "planning", "developing", "pending_test", "pending_accept", "released"
@@ -16,12 +21,14 @@ TRANSITIONS = {
         "to": "developing",
         "roles": MANAGER_ROLES,
         "require_assignee": True,
+        "allow_assignee": True,
         "label": "开始开发",
     },
     "cancel": {
         "from": ["planning"],
         "to": "cancelled",
         "roles": MANAGER_ROLES,
+        "allow_assignee": True,
         "require_remark": True,
         "label": "暂停 / 不做了",
     },
@@ -29,6 +36,7 @@ TRANSITIONS = {
         "from": ["planning", "developing"],
         "to": "suspended",
         "roles": MANAGER_ROLES,
+        "allow_assignee": True,
         "require_remark": True,
         "label": "暂缓",
     },
@@ -56,13 +64,13 @@ TRANSITIONS = {
     "release": {
         "from": ["pending_accept"],
         "to": "released",
-        "roles": ACCEPT_ROLES,
+        "roles": OWNER_ROLES,
         "label": "验收通过·发布",
     },
     "accept_reject": {
         "from": ["pending_accept"],
         "to": "developing",
-        "roles": ACCEPT_ROLES,
+        "roles": OWNER_ROLES,
         "require_remark": True,
         "label": "验收不通过·打回开发",
     },
@@ -70,6 +78,7 @@ TRANSITIONS = {
         "from": ["suspended"],
         "to": "planning",
         "roles": MANAGER_ROLES,
+        "allow_assignee": True,
         "label": "回到规划",
     },
     "resume_dev": {
@@ -77,6 +86,7 @@ TRANSITIONS = {
         "to": "developing",
         "roles": MANAGER_ROLES,
         "require_assignee": True,
+        "allow_assignee": True,
         "label": "直接开发",
     },
 }
