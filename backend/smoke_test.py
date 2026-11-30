@@ -526,6 +526,49 @@ def main():
     assert response.status_code == 403, (response.status_code, response.data)
     checks.append("非团队成员访问提交树被拦")
 
+    # ---- 站内通知：指派与状态流转触发、幂等、已读 ----
+    from apps.notifications.models import Notification
+
+    lisi_user = get_user_model().objects.get(username="lisi")
+    zhangsan_user = get_user_model().objects.get(username="zhangsan")
+    # 通知不随需求单软删清理，重跑前先清干净再断言数量
+    Notification.objects.filter(user__in=[lisi_user, zhangsan_user]).delete()
+
+    notice_story = create(
+        zhangsan, base, "通知验证单", assignee_id=lisi_user.id
+    )
+    response = lisi.get("/api/v1/notifications/")
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["unread_count"] == 1, response.data
+    notice = response.data["results"][0]
+    assert notice["event_type"] == "story_assigned", notice
+    assert notice["title"].endswith(notice_story["story_no"]), notice
+    assert notice["is_read"] is False, notice
+
+    # 改标题但不动负责人 → 不该产生新通知（负责人没变）
+    response = zhangsan.patch(
+        f"{base}{notice_story['id']}/",
+        {"version": notice_story["version"], "title": "通知验证单（改标题）"},
+        format="json",
+    )
+    assert response.status_code == 200, (response.status_code, response.data)
+    current_version = response.data["version"]
+    assert lisi.get("/api/v1/notifications/unread-count/").data["unread_count"] == 1
+
+    # 标记已读
+    response = lisi.post(f"/api/v1/notifications/{notice['id']}/read/")
+    assert response.status_code == 200 and response.data["marked"] is True, response.data
+    assert lisi.get("/api/v1/notifications/unread-count/").data["unread_count"] == 0
+
+    # 状态流转 → 负责人收到状态变更通知
+    response = move(zhangsan, base, notice_story["id"], "start", current_version)
+    assert response.status_code == 201, (response.status_code, response.data)
+    rows = lisi.get("/api/v1/notifications/").data["results"]
+    status_notices = [row for row in rows if row["event_type"] == "story_status_changed"]
+    assert status_notices, rows
+    assert "状态变为" in status_notices[0]["title"], status_notices[0]
+    checks.append("站内通知：指派/状态流转触发 / 幂等 / 标记已读")
+
     response = zhangsan.delete(code + f"projects/{sync_project_id}/")
     assert response.status_code == 204, (response.status_code, response.data)
 
