@@ -207,12 +207,16 @@ class RepoInspectView(TeamContextMixin, APIView):
 
 
 class RepoPreviewView(TeamContextMixin, APIView):
-    """创建项目时预览目标分支最近的提交树（临时浅克隆，用完即删）。"""
+    """预览目标分支最近的提交树（临时浅克隆，用完即删）。
+
+    读接口：团队成员都能看（提交页右栏的基线树也走这里）；
+    创建项目时的「检查仓库」才需要管理者权限（见 RepoInspectView）。
+    """
 
     permission_classes = [IsAuthenticated, IsTeamMember]
 
     def post(self, request, team_id):
-        team, _ = self.get_team_context(request, required_roles=MANAGER_ROLES)
+        team, _ = self.get_team_context(request)
         url = (request.data.get("repo_url") or "").strip()
         branch = (request.data.get("branch") or "main").strip()
         if not url:
