@@ -11,9 +11,17 @@ class Project(models.Model):
     name = models.CharField(max_length=64)
     slug = models.CharField(max_length=32)
     repo_url = models.CharField(max_length=255, blank=True, default="")
+    # 私有仓库的克隆地址（可用只读 Deploy Key 的 SSH 地址）；留空则用 repo_url
+    clone_url = models.CharField(max_length=255, blank=True, default="")
     main_branch = models.CharField(max_length=128, default="main")
     # 可选：本地已 clone 的仓库根目录，用于按 main..branch 同步 commit
     local_repo_path = models.CharField(max_length=255, blank=True, default="")
+    # webhook 定位串：URL 里带它，服务端反查是哪个项目
+    webhook_token = models.CharField(
+        max_length=64, blank=True, default="", db_index=True
+    )
+    # 是否参与定时校准同步
+    sync_enabled = models.BooleanField(default=False)
     description = models.CharField(max_length=255, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -176,6 +184,12 @@ class BranchCommit(models.Model):
     additions = models.PositiveIntegerField(default=0)
     deletions = models.PositiveIntegerField(default=0)
     files_changed = models.PositiveIntegerField(default=0)
+    # 父提交列表（merge commit 有两个父），画提交树必需
+    parent_shas = models.JSONField(default=list, blank=True)
+    # 这条分支的迁出点：merge-base(基线, 分支)
+    fork_point_sha = models.CharField(max_length=64, blank=True, default="")
+    # 这条记录怎么进来的：webhook / manual / poll / calibrate
+    source = models.CharField(max_length=16, blank=True, default="manual")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
