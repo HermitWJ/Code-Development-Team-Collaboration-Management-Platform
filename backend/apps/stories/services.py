@@ -11,6 +11,8 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from apps.common.exceptions import ApiError
+from apps.notifications.events import EVENT_STORY_ASSIGNED, EVENT_STORY_STATUS_CHANGED
+from apps.notifications.services import notify
 from apps.stories.models import BranchCommit, Project, Story, StoryTransition
 from apps.stories.numbering import allocate_number
 from apps.stories.serializers import BranchCommitSerializer
@@ -36,7 +38,7 @@ SHORTSTAT_PATTERN = re.compile(
 def create_story(team, user, data):
     """取号与落库在同一事务；回滚不会留下半截编号。"""
     story_no, no_seq = allocate_number(team)
-    return Story.objects.create(
+    story = Story.objects.create(
         team=team,
         story_no=story_no,
         no_seq=no_seq,
@@ -52,6 +54,9 @@ def create_story(team, user, data):
         base_branch=data.get("base_branch", ""),
         version=1,
     )
+    if story.assignee_id:
+        notify_assignee(story, story.assignee_id, version=story.version)
+    return story
 
 
 @transaction.atomic
@@ -60,12 +65,16 @@ def update_story(story, data):
     fields = {key: value for key, value in data.items() if key in EDITABLE_FIELDS}
     fields["version"] = F("version") + 1
     fields["updated_at"] = timezone.now()
+    previous_assignee_id = story.assignee_id
+    next_assignee_id = fields.get("assignee_id", previous_assignee_id)
     updated = Story.objects.filter(
         id=story.id, team_id=story.team_id, version=version
     ).update(**fields)
     if not updated:
         raise ApiError(409, "VERSION_CONFLICT", "内容已被别人改过，请刷新后重试")
     story.refresh_from_db()
+    if next_assignee_id and next_assignee_id != previous_assignee_id:
+        notify_assignee(story, next_assignee_id, version=story.version)
     return story
 
 
@@ -106,7 +115,50 @@ def perform_transition(story, user, role, action, version, remark):
         remark=remark or "",
     )
     story.refresh_from_db()
+    notify_status_change(story, user, from_status, to_status)
     return story, from_status, to_status
+
+
+def notify_assignee(story, user_id, version):
+    """指派负责人后给他一条通知；只通知本团队成员。"""
+    member = TeamMember.objects.filter(
+        team_id=story.team_id, user_id=user_id
+    ).select_related("user").first()
+    if member is None:
+        return None
+    return notify(
+        member.user,
+        EVENT_STORY_ASSIGNED,
+        title=f"你被指派了需求单 {story.story_no}",
+        body=story.title,
+        url=f"/teams/{story.team_id}/stories?story={story.id}",
+        dedupe_key=f"story-assigned:{story.id}:{user_id}:{version}",
+    )
+
+
+def notify_status_change(story, operator, from_status, to_status):
+    """状态流转后通知负责人与创建人；操作者本人不打扰。"""
+    labels = dict(Story.STATUS_CHOICES)
+    recipients = []
+    if story.assignee_id and story.assignee_id != operator.id:
+        recipients.append(story.assignee)
+    if (
+        story.creator_id
+        and story.creator_id != operator.id
+        and story.creator_id != story.assignee_id
+    ):
+        recipients.append(story.creator)
+    for person in recipients:
+        if person is None:
+            continue
+        notify(
+            person,
+            EVENT_STORY_STATUS_CHANGED,
+            title=f"{story.story_no} 状态变为「{labels.get(to_status, to_status)}」",
+            body=story.title,
+            url=f"/teams/{story.team_id}/stories?story={story.id}",
+            dedupe_key=f"story-status:{story.id}:{to_status}:{story.version}",
+        )
 
 
 @transaction.atomic
