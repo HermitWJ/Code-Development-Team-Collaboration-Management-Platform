@@ -45,3 +45,16 @@ def build_commit_title(story_type, title, no_seq):
         title=sanitize_title(title),
         no_seq=no_seq,
     )
+
+
+STORY_SEQ_PATTERN = re.compile(r"--story=(\d+)")
+
+
+def parse_story_no(title):
+    """从 commit 标题里解析需求单序号。
+
+    例子：feat: 支持导出月报 --story=1024 → 1024
+    模板生成与反向解析放在同一个模块，避免两边对格式的理解漂移。
+    """
+    match = STORY_SEQ_PATTERN.search(title or "")
+    return int(match.group(1)) if match else None
