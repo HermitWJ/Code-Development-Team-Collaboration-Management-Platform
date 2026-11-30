@@ -89,16 +89,10 @@ jobs:
 
       - name: 扫描密钥、私钥与内网信息
         run: |
-          fail=0
-          if git grep -nEI '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{24,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' -- .; then
-            echo "::error::检测到疑似密钥或私钥"
-            fail=1
-          fi
-          if git grep -nEI '(@tencent\.com|woa\.com|hermithe@|192\.168\.[0-9]+\.[0-9]+)' -- .; then
-            echo "::error::检测到内网域名、内部邮箱或内网地址"
-            fail=1
-          fi
-          if [ "$fail" != "0" ]; then
+          # 规则外置到 .github/scan/patterns.txt，并排除该文件自身：
+          # 规则文件里写着模式字面量，扫描自己必然命中，会造成假阳性
+          if git grep -nEI -f .github/scan/patterns.txt -- . ':!.github/scan/patterns.txt'; then
+            echo "::error::检测到疑似密钥、私钥或内网信息（规则见 .github/scan/patterns.txt）"
             exit 1
           fi
           echo "未发现敏感信息"
