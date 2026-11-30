@@ -34,6 +34,15 @@ function reload() {
 watch(() => team.epoch, reload)
 watch(() => project.epoch, reload)
 
+function openStoryFromQuery() {
+  // 通知、看板等入口都用 ?story=<id> 直达详情；同路由的 query 变化也要响应
+  const storyId = Number(route.query.story) || 0
+  if (!storyId || story.selectedId === storyId) return
+  story
+    .openDetail(teamId.value, storyId)
+    .catch((err) => toast.notify(err.message, { tone: 'error' }))
+}
+
 onMounted(() => {
   // 兼容从项目卡片带来的链接：项目已在列表时同步顶部下拉
   const queryProjectId = Number(route.query.project_id) || 0
@@ -41,13 +50,10 @@ onMounted(() => {
     project.switchProject(queryProjectId)
   }
   reload()
-  const storyId = Number(route.query.story) || 0
-  if (storyId) {
-    story
-      .openDetail(teamId.value, storyId)
-      .catch((err) => toast.notify(err.message, { tone: 'error' }))
-  }
+  openStoryFromQuery()
 })
+
+watch(() => route.query.story, openStoryFromQuery)
 
 function changePage(delta) {
   const next = story.page + delta
