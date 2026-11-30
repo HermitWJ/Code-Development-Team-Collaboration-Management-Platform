@@ -20,8 +20,8 @@
 
 | 层 | 内容 |
 | --- | --- |
-| 后端 | Django + DRF：团队域、需求单域、发号、无评审状态机、乐观锁、commit 标题模板、成员反查鉴权、统一错误码 |
-| 前端 | Vue 3 + Vite + Pinia + Vue Router：平台级导航栏（4 能力域 10 项）、团队切换器与团队管理抽屉、需求单页、筛选/列表/新建/详情/编辑/状态轮转/一键复制，手写 CSS 零组件库 |
+| 后端 | Django + DRF：团队域、需求单域、发号、无评审状态机、乐观锁、commit 标题模板、成员反查鉴权、统一错误码；**代码工程域**（仓库只读接入、迁出点、提交树、webhook 同步） |
+| 前端 | Vue 3 + Vite + Pinia + Vue Router：平台级导航栏（4 能力域 10 项）、团队切换器与团队管理抽屉、需求单页、筛选/列表/新建/详情/编辑/状态轮转/一键复制，**分支提交树（手写 SVG 泳道图，节点可点看变更）**，手写 CSS 零组件库 |
 | 可视化 | `StoryProgress.vue`：列表 4 段迷你进度条 + 详情横向流程图（节点/连线/每步真实时间/旁路标注） |
 | 数据 | 5 张自建表 + Django 内置用户表；MySQL 8.0 为正式库，sqlite 为本地烟测分支 |
 | 辅助 | `seed_demo.py` 演示数据、`smoke_test.py` 端到端验收脚本、`.env.example` 变量清单 |
@@ -60,6 +60,7 @@ backend/
   apps/accounts/          登录 / 当前用户 / 退出 / 用户搜索
   apps/teams/             Team / TeamMember / TeamCounter + 成员管理
   apps/stories/           Story / StoryTransition + 发号、状态机、commit 标题
+  apps/code/              CodeBranch / SyncTask + git 只读操作、迁出点、webhook
 frontend/
   package.json  vite.config.js  index.html  .env.example
   src/config/menuConfig.js      平台导航唯一数据源（4 能力域 / 10 项）
@@ -71,6 +72,8 @@ frontend/
   src/views/Login.vue
   src/views/story/               StoryManage + components/
                                  （含 StoryProgress.vue 状态流程图）
+  src/views/code/                项目管理 / 分支查看 / 代码提交 / commit 详情
+  src/components/GitGraph.vue    分支提交树（手写 SVG 泳道图）
 ```
 
 ## 快速启动
@@ -135,6 +138,10 @@ python manage.py runserver 127.0.0.1:8000
 | `DJANGO_SECRET_KEY` | 开发占位值 | 生产必须注入 |
 | `DJANGO_DEBUG` | `true` | 生产设为 `false` |
 | `DEMO_PASSWORD` | `demo12345` | 仅 `seed_demo.py` 与 `smoke_test.py` 使用 |
+| `ALLOWED_HOSTS` | `127.0.0.1,localhost,testserver` | **生产必配**（如 `hermitwj.site,www.hermitwj.site`）；不配的话线上请求会被 Django 拦成 400 |
+| `STATIC_ROOT` | `backend/staticfiles` | `collectstatic` 的落点 |
+| `GIT_MIRROR_ROOT` | `backend/.git-mirrors` | 镜像仓库根目录，生产建议放大盘 |
+| `GIT_WEBHOOK_SECRET` | 空 | webhook 签名密钥；**不配则 webhook 一律拒绝**（安全默认） |
 
 程序只读进程环境变量，不会自动加载 `.env` 文件；`.env.example` 只是清单。
 
@@ -148,10 +155,16 @@ python manage.py runserver 127.0.0.1:8000
 | `GET` / `POST` | `/api/v1/teams/{id}/stories/` | 需求单列表（分页/筛选）/ 新建 |
 | `GET` / `PATCH` | `/api/v1/teams/{id}/stories/{sid}/` | 详情（含 `commit_title` 与流转记录）/ 编辑 |
 | `GET` / `POST` | `.../{sid}/transitions/` | 流转历史 / 状态轮转 |
+| `GET` | `/api/v1/teams/{id}/code/branches/` | 分支列表（迁出点 / HEAD / 同步状态） |
+| `GET` | `/api/v1/teams/{id}/code/graph/` | 分支提交树（节点 + 父提交关系） |
+| `GET` | `/api/v1/teams/{id}/code/commits/{sha}/diff/` | commit 变更文件与 diff（实时取自镜像仓库，不入库） |
+| `POST` | `/api/v1/teams/{id}/code/sync/` | 手动立即同步一条分支 |
+| `POST` | `/api/v1/teams/{id}/code/projects/inspect/` | 检查仓库连通性并列出远端分支 |
+| `POST` | `/api/v1/webhooks/git/{token}/` | Git push 事件入口（公开，靠 token + 签名鉴权） |
 
 认证头：`Authorization: Token <token>`。URL 里的 `team_id` 只是查询线索，服务端一律用登录态反查 `team_member`，查不到返回 `403 NOT_TEAM_MEMBER`。
 
-**commit 标题格式已定稿**：`{type}: {title} --story={no_seq}`，例如 `feat: 支持导出月报 --story=1024`。模板只在后端 `apps/stories/commit_title.py` 一处，接口返回 `commit_title` 成品，前端只负责复制到剪贴板——不写库、不连 Git、不记录 SHA。
+**commit 标题格式已定稿**：`{type}: {title} --story={no_seq}`，例如 `feat: 支持导出月报 --story=1024`。模板只在后端 `apps/stories/commit_title.py` 一处，接口返回 `commit_title` 成品，前端只负责复制到剪贴板——平台不会自动创建 commit、也不校验你是否用了这个标题。但代码工程域会**只读接入**远程仓库：记录 commit 的标题、作者、时间、增删行数与父提交关系，用来画分支提交树；diff 实时从镜像仓库取，**不入库**。
 
 ## 与设计文档的实现级偏离
 
@@ -201,18 +214,52 @@ python manage.py runserver 127.0.0.1:8000
 
 团队上下文（`useTeamStore.currentTeamId`）、成员关系与鉴权、以及新业务表的 `team_id` 约定都已就位，不需要改 Shell 或权限模型。
 
-## 本地生成物与仓库
+## 仓库接入与自动同步
 
-当前目录尚未初始化 git。若之后要纳入版本管理，建议把本地生成物与个人调研文档排除在提交之外（正式设计文档与 README 可正常入库）：
+代码工程域以**只读**方式接入远程仓库：平台不写回仓库、不做 PR / 评审 / 合并，diff 原文不入库。
+
+```mermaid
+flowchart LR
+    A["成员 git push"] --> B["GitHub push 事件"]
+    B --> C["webhook 验签"]
+    C --> D["sync_task 入队"]
+    D --> E["worker 拉镜像"]
+    E --> F["算迁出点"]
+    F --> G["增量落库"]
+    G --> H["提交树 + 分支页"]
+```
+
+| 环节 | 做法 |
+| --- | --- |
+| 事件入口 | `POST /api/v1/webhooks/git/{token}/`，HMAC-SHA256 验签（GitLab 用 `X-Gitlab-Token` 头），验签不过直接 401；只入队并立刻返回 202 |
+| 拉取 | 平台维护只读镜像仓库（`GIT_MIRROR_ROOT`），只 clone / fetch；仓库地址变了自动作废旧镜像重建 |
+| 迁出点 | `git merge-base <基线> <分支>` 存进 `code_branch.fork_point_sha`；记录只算基线之后的新增提交 |
+| 幂等 | `(项目, 分支, sha)` 唯一约束，重复推送不会重复计数 |
+| 兜底 | worker 定时校准镜像里的分支 head，补齐漏投事件 |
+| 需求单关联 | commit 标题里的 `--story=1024` 由后端反查回填 |
+
+生产部署（腾讯云 + 宝塔）：Nginx 托管 `frontend/dist` 并反代 `/api`，`gunicorn` 跑 Django，同步 worker 用 Supervisor 常驻：
 
 ```bash
-git init
+python manage.py code_sync_worker          # 常驻：消费任务 + 定时校准
+python manage.py code_sync_worker --once   # 排障：只跑一轮
+```
+
+凭证只放环境变量（只读 Deploy Key、`GIT_WEBHOOK_SECRET`），不入库、不下发前端。完整设计见《多人协作管理平台_代码工程域_仓库同步与分支树设计.md》。
+
+## 本地生成物与仓库
+
+仓库已初始化并推送到 GitHub（`main` 分支，按模块拆成多个 Conventional Commits）。本地生成物与个人调研文档用 `.git/info/exclude` 排除在提交之外（正式设计文档与 README 正常入库）：
+
+```bash
+# 仓库已初始化并推送过，无需再执行 git init
 cat >> .git/info/exclude <<'EOF'
 frontend/node_modules/
 frontend/dist/
 backend/.venv/
 backend/db.sqlite3
 backend/media/
+backend/.git-mirrors/
 backend/**/__pycache__/
 前端视觉设计调研与设计准则.md
 EOF
