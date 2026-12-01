@@ -359,6 +359,25 @@ async function removeMember(row) {
       <div v-else class="field__hint">选择团队后可管理成员。</div>
     </section>
 
+    <section class="card agents-entry">
+      <div class="card__head">
+        <h2 class="card__title">04 / 智能体</h2>
+        <span class="u-label">代码评审等能力由智能体提供</span>
+      </div>
+      <div class="field__hint">
+        智能体是独立的可配置对象（名称、Prompt、模型、发布状态）。
+        到「智能体平台」新建或编辑，发布后在代码评审页选择使用。
+      </div>
+      <div class="card__actions">
+        <button
+          class="btn btn--sm"
+          @click="router.push({ name: 'agents', params: { teamId } })"
+        >
+          前往智能体平台 →
+        </button>
+      </div>
+    </section>
+
     <TeamFormModal
       v-if="modalOpen"
       :team-id="teamId"
@@ -487,6 +506,7 @@ async function removeMember(row) {
   background: color-mix(in srgb, var(--signal-error) 7%, transparent);
 }
 .members { margin-top: var(--space-6); }
+.agents-entry { margin-top: var(--space-6); }
 .member-list {
   border-top: 1px solid var(--line-base);
   margin-bottom: var(--space-8);

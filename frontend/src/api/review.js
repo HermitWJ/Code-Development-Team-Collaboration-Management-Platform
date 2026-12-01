@@ -37,4 +37,12 @@ export const reviewApi = {
     request(`/teams/${teamId}/code/change-sets/${changeSetId}/diff/`, {
       params: { path },
     }),
+  // AI 评审：GET 取最近结论与两个汇总；POST 触发一轮（手动复评）
+  aiReview: (teamId, changeSetId) =>
+    request(`/teams/${teamId}/code/change-sets/${changeSetId}/ai-review/`),
+  triggerAiReview: (teamId, changeSetId, data) =>
+    request(`/teams/${teamId}/code/change-sets/${changeSetId}/ai-review/`, {
+      method: 'POST',
+      data,
+    }),
 }

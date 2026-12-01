@@ -77,6 +77,77 @@ const acceptBlocked = computed(
   () => storyStatus.value === 'pending_accept' && !readiness.value.ready
 )
 
+// ---- AI 评审 ----------------------------------------------------------
+const ai = ref(null)
+const aiBusy = ref(false)
+const aiOpen = ref(true)
+const selectedAgentId = ref(0)
+const AI_VERDICT_LABELS = {
+  issues_found: '发现问题',
+  clean: '未发现问题',
+  insufficient_info: '无法判断',
+}
+const AI_SECURITY_LABELS = {
+  pass: '通过',
+  finding: '发现问题',
+  na: '不适用',
+  unknown: '无法判断',
+}
+const COVERAGE_LABELS = { satisfied: '满足', violated: '不满足', unknown: '无法判断' }
+
+const aiLatest = computed(() => ai.value?.latest || null)
+const aiConfig = computed(() => ai.value?.config || {})
+const aiAgents = computed(() => ai.value?.agents || [])
+const aiStates = computed(
+  () => ai.value?.comments?.states || { new: 0, persisting: 0, fixed: 0, stale: 0 }
+)
+const aiCovered = computed(() =>
+  (aiLatest.value?.requirement_coverage || []).filter((row) => row.status !== 'unknown')
+)
+const aiCounts = computed(
+  () => aiLatest.value?.counts || { p0: 0, p1: 0, p2: 0 }
+)
+
+function coverageLabel(status) {
+  return COVERAGE_LABELS[status] || status
+}
+
+async function loadAi() {
+  if (!teamId.value || !changeSetId.value) return
+  try {
+    const data = await reviewApi.aiReview(teamId.value, changeSetId.value)
+    ai.value = data
+    const list = data?.agents || []
+    if (!selectedAgentId.value && list.length) {
+      const preferred = list.find((row) => row.is_default) || list[0]
+      selectedAgentId.value = preferred.id
+    }
+  } catch (err) {
+    // AI 面板失败不影响评审主流程，静默隐藏即可
+    ai.value = null
+  }
+}
+
+async function triggerAi() {
+  if (aiBusy.value) return
+  aiBusy.value = true
+  try {
+    ai.value = await reviewApi.triggerAiReview(
+      teamId.value,
+      changeSetId.value,
+      { force: true, agent_id: selectedAgentId.value || undefined }
+    )
+    toast.notify('已触发 AI 评审', { tone: 'success' })
+    if (ai.value?.latest?.status === 'failed') {
+      toast.notify(ai.value.latest.error || 'AI 评审失败', { tone: 'error' })
+    }
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  } finally {
+    aiBusy.value = false
+  }
+}
+
 // 流转提示：让评审方/被评审方一眼看到现在该谁动
 const ballHint = computed(() => {
   if (!detail.value) return null
@@ -137,6 +208,7 @@ async function load() {
         : files.value[0]?.path || ''
     if (nextPath) await loadPatch(nextPath)
     reviewInbox.refresh(teamId.value)
+    await loadAi()
   } catch (err) {
     error.value = err.message
   } finally {
@@ -151,6 +223,7 @@ async function refreshState() {
     const data = await reviewApi.state(teamId.value, changeSetId.value)
     if (detail.value) detail.value = { ...detail.value, ...data }
     reviewInbox.refresh(teamId.value)
+    await loadAi()
   } catch (err) {
     toast.notify(err.message, { tone: 'error' })
   }
@@ -703,6 +776,134 @@ function openCommit(row) {
         </div>
 
         <aside class="side">
+          <section class="card ai-card">
+            <div class="card__head">
+              <h2 class="card__title">AI 评审</h2>
+              <span class="u-label">
+                {{ aiLatest ? `第 ${aiLatest.round_no} 轮` : '未运行' }}
+              </span>
+            </div>
+
+            <div v-if="!aiConfig.ready" class="u-muted empty-tip">
+              {{ aiConfig.reason || 'AI 评审不可用' }}
+              <button
+                class="btn btn--quiet btn--sm ai-agent__link"
+                @click="router.push({ name: 'agents', params: { teamId } })"
+              >
+                去智能体平台 →
+              </button>
+            </div>
+
+            <template v-if="aiLatest">
+              <div class="ai-head" :data-verdict="aiLatest.verdict">
+                <span class="ai-verdict">
+                  {{ AI_VERDICT_LABELS[aiLatest.verdict] || '—' }}
+                </span>
+                <span class="u-label">
+                  P0 {{ aiCounts.p0 }} · P1 {{ aiCounts.p1 }} · P2 {{ aiCounts.p2 }}
+                </span>
+              </div>
+              <p v-if="aiLatest.summary" class="ai-summary">{{ aiLatest.summary }}</p>
+              <p v-if="ai.value?.stale" class="ai-stale">
+                有新提交，当前结论已过期，建议重新评审
+              </p>
+              <p v-if="aiLatest.status === 'failed'" class="ai-error">
+                评审失败：{{ aiLatest.error }}
+              </p>
+              <p
+                v-else-if="aiLatest.status !== 'done'"
+                class="u-muted empty-tip"
+              >
+                评审{{ aiLatest.status_label }}，稍后刷新查看结果
+              </p>
+
+              <div class="ai-section">
+                <button class="ai-toggle" type="button" @click="aiOpen = !aiOpen">
+                  需求符合度 {{ aiCovered.length }}/{{ (aiLatest.requirement_coverage || []).length }}
+                  <span class="u-muted">{{ aiOpen ? '收起' : '展开' }}</span>
+                </button>
+                <ul v-if="aiOpen && aiLatest.requirement_coverage?.length" class="ai-list">
+                  <li v-for="(row, index) in aiLatest.requirement_coverage" :key="index">
+                    <span class="ai-tag" :data-status="row.status">
+                      {{ coverageLabel(row.status) }}
+                    </span>
+                    <span class="ai-text">{{ row.requirement }}</span>
+                    <span v-if="row.evidence" class="u-mono ai-evidence">
+                      {{ row.evidence }}
+                    </span>
+                    <span v-else-if="row.missing_info" class="ai-evidence ai-evidence--muted">
+                      {{ row.missing_info }}
+                    </span>
+                  </li>
+                </ul>
+                <p
+                  v-else-if="aiOpen"
+                  class="u-muted empty-tip"
+                >
+                  需求单还没有验收标准，AI 无法逐条对照。
+                </p>
+              </div>
+
+              <div v-if="aiLatest.security_check?.length" class="ai-section">
+                <div class="ai-sub">安全检查（六类逐项）</div>
+                <div class="ai-security">
+                  <span
+                    v-for="row in aiLatest.security_check"
+                    :key="row.category"
+                    class="ai-pill"
+                    :data-status="row.status"
+                    :title="row.note || row.name"
+                  >
+                    {{ row.name }} · {{ AI_SECURITY_LABELS[row.status] || row.status }}
+                  </span>
+                </div>
+              </div>
+
+              <div class="ai-section">
+                <div class="ai-sub">意见汇总</div>
+                <div class="ai-states">
+                  <span>新增 {{ aiStates.new || 0 }}</span>
+                  <span>仍存在 {{ aiStates.persisting || 0 }}</span>
+                  <span>已修复 {{ aiStates.fixed || 0 }}</span>
+                  <span>已过期 {{ aiStates.stale || 0 }}</span>
+                </div>
+                <p v-if="aiLatest.not_covered?.length" class="ai-not-covered">
+                  未覆盖：{{ aiLatest.not_covered.join('；') }}
+                </p>
+              </div>
+            </template>
+
+            <div v-if="aiAgents.length > 1" class="ai-agent">
+              <label class="u-label" for="ai-agent">使用智能体</label>
+              <select
+                id="ai-agent"
+                v-model.number="selectedAgentId"
+                class="underline-select ai-agent__select"
+              >
+                <option v-for="item in aiAgents" :key="item.id" :value="item.id">
+                  {{ item.name }} · {{ item.model }}{{ item.is_default ? '（默认）' : '' }}
+                </option>
+              </select>
+            </div>
+            <p v-else-if="aiAgents.length === 1" class="u-label ai-agent__single">
+              智能体：{{ aiAgents[0].name }} · {{ aiAgents[0].model }}
+            </p>
+            <p class="ai-hint">
+              复评默认关闭：有新提交时只刷新汇总并把旧结论标为过期，点下面的按钮才会重跑。
+            </p>
+
+            <div class="ai-actions">
+              <button
+                class="btn btn--ghost"
+                type="button"
+                :disabled="aiBusy || !canReview || !aiConfig.ready"
+                @click="triggerAi"
+              >
+                {{ aiBusy ? '评审中…' : aiLatest ? '重新评审' : '触发 AI 评审' }}
+              </button>
+            </div>
+          </section>
+
           <section class="card">
             <div class="card__head">
               <h2 class="card__title">门禁清单</h2>
@@ -1064,6 +1265,40 @@ function openCommit(row) {
 .empty-tip { padding: var(--space-3) 0; }
 .ok { color: var(--status-released); }
 .bad { color: var(--signal-error); }
+
+/* AI 评审面板 */
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) 0; border-bottom: 1px dashed var(--line); }
+.ai-verdict { font-size: 13px; font-weight: 600; letter-spacing: .02em; }
+.ai-head[data-verdict='issues_found'] .ai-verdict { color: var(--signal-error); }
+.ai-head[data-verdict='clean'] .ai-verdict { color: var(--status-released); }
+.ai-head[data-verdict='insufficient_info'] .ai-verdict { color: var(--ink-2); }
+.ai-summary { margin: var(--space-2) 0; font-size: 12px; line-height: 1.7; color: var(--ink-2); }
+.ai-stale { margin: var(--space-2) 0; padding: 4px var(--space-2); border-left: 2px solid var(--signal-warn, #c08b2e); font-size: 11px; color: var(--ink-2); }
+.ai-error { margin: var(--space-2) 0; font-size: 11px; color: var(--signal-error); overflow-wrap: anywhere; }
+.ai-section { margin-top: var(--space-3); }
+.ai-sub { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin-bottom: var(--space-1); }
+.ai-toggle { display: flex; width: 100%; justify-content: space-between; gap: var(--space-2); padding: 0 0 var(--space-1); border: 0; background: none; font: inherit; font-size: 11px; letter-spacing: .08em; color: var(--ink-3); text-transform: uppercase; cursor: pointer; }
+.ai-list { list-style: none; margin: 0; padding: 0; }
+.ai-list li { display: grid; grid-template-columns: 56px 1fr; gap: var(--space-2); padding: 4px 0; font-size: 12px; line-height: 1.6; border-bottom: 1px solid var(--line-soft, var(--line)); }
+.ai-text { color: var(--ink); }
+.ai-evidence { grid-column: 2; font-size: 10px; color: var(--ink-3); overflow-wrap: anywhere; }
+.ai-evidence--muted { color: var(--ink-3); font-style: italic; }
+.ai-tag { align-self: start; padding: 1px 4px; font-size: 10px; text-align: center; border: 1px solid var(--line); color: var(--ink-2); }
+.ai-tag[data-status='satisfied'] { border-color: var(--status-released); color: var(--status-released); }
+.ai-tag[data-status='violated'] { border-color: var(--signal-error); color: var(--signal-error); }
+.ai-security { display: flex; flex-wrap: wrap; gap: 4px; }
+.ai-pill { padding: 1px 6px; font-size: 10px; border: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; }
+.ai-pill[data-status='pass'] { border-color: var(--status-released); color: var(--status-released); }
+.ai-pill[data-status='finding'] { border-color: var(--signal-error); color: var(--signal-error); }
+.ai-pill[data-status='unknown'] { border-style: dashed; color: var(--ink-3); }
+.ai-states { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-1); font-size: 11px; color: var(--ink-2); }
+.ai-not-covered { margin-top: var(--space-2); font-size: 10px; line-height: 1.6; color: var(--ink-3); }
+.ai-actions { margin-top: var(--space-3); padding-top: var(--space-2); border-top: 1px solid var(--line); }
+.ai-agent { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
+.ai-agent__select { flex: 1; font-size: 11px; }
+.ai-agent__single { margin-top: var(--space-3); }
+.ai-agent__link { margin-left: var(--space-2); }
+.ai-hint { margin-top: var(--space-2); font-size: 10px; line-height: 1.6; color: var(--ink-3); }
 
 @media (max-width: 1200px) {
   .review { grid-template-columns: 1fr; }
