@@ -34,6 +34,9 @@ class ReviewCommentSerializer(serializers.ModelSerializer):
         source="get_severity_display", read_only=True
     )
     side_label = serializers.CharField(source="get_side_display", read_only=True)
+    issue_state_label = serializers.CharField(
+        source="get_issue_state_display", read_only=True
+    )
     replies = serializers.SerializerMethodField()
 
     class Meta:
@@ -42,6 +45,8 @@ class ReviewCommentSerializer(serializers.ModelSerializer):
             "id", "change_set", "review", "parent", "file_path", "line_no",
             "side", "side_label", "body", "severity", "severity_label",
             "author", "is_ai", "resolved", "resolved_by", "resolved_at",
+            "ai_run", "issue_state", "issue_state_label", "carried_from",
+            "confirmed_by_human", "commit_sha",
             "created_at", "updated_at", "replies",
         ]
 

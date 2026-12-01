@@ -81,6 +81,8 @@ class Story(models.Model):
     type = models.CharField(max_length=16, default="feat")
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
+    # 验收标准：AI 评审逐条对照的判据（[{text: "..."}]）；空数组表示未填写
+    acceptance_criteria = models.JSONField(default=list, blank=True)
     status = models.CharField(
         max_length=24, choices=STATUS_CHOICES, default=STATUS_PLANNING
     )

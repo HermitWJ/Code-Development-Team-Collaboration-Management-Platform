@@ -121,6 +121,12 @@ def _apply_snapshot(change_set, head, fork, files, merge_state=None):
             ),
             dedupe_key=f"change-set-head:{change_set.id}:{head}",
         )
+    if previous_head and previous_head != head:
+        # 汇总面板随 head 立即刷新；是否自动复评由 AI_REVIEW_AUTO_REFRESH 决定。
+        # 这里吞掉一切异常：同步流程不能因为 AI 不可用而失败。
+        from apps.ai_review.service import enqueue_refresh
+
+        enqueue_refresh(change_set)
 
 
 def _resolve_story(team, project, branch_name, story_id):
@@ -264,17 +270,28 @@ def build_readiness(change_set, reviewer_ids=None):
         and review.reviewer_id in reviewer_ids
         for review in reviews
     )
-    # 未解决的「主意见」都阻断；回复不单独计入，跟随父意见
-    open_comments = [
+    # 只有「会挡住验收」的意见才阻断：人工意见一律阻断；AI 意见只有
+    # 「P0 且人工确认」才阻断——AI 只给建议，不该事实上有否决权。
+    open_comments = [row for row in comments if _blocks_release(row)]
+    ai_waiting = [
         row
         for row in comments
-        if row.parent_id is None and not row.resolved
+        if row.is_ai
+        and row.parent_id is None
+        and not row.resolved
+        and not row.confirmed_by_human
     ]
     latest = reviews[0] if reviews else None
     changes_requested = change_set.status == ChangeSet.STATUS_CHANGES_REQUESTED
 
     review_ok = approved_at_head and not changes_requested
     comments_ok = not open_comments
+    ai_latest = (
+        change_set.ai_runs.filter(status="done").order_by("-id").first()
+        if change_set.pk
+        else None
+    )
+    ai_ok = ai_latest is not None and ai_latest.head_sha == change_set.head_sha
     items = [
         {
             "key": "review",
@@ -303,6 +320,11 @@ def build_readiness(change_set, reviewer_ids=None):
                 if comments_ok
                 else f"{len(open_comments)} 条意见未解决，例如 "
                 f"{open_comments[0].file_path}:{open_comments[0].line_no}"
+                + (
+                    f"；另有 {len(ai_waiting)} 条 AI 建议待人工确认（不阻断）"
+                    if ai_waiting
+                    else ""
+                )
             ),
         },
         {
@@ -315,11 +337,15 @@ def build_readiness(change_set, reviewer_ids=None):
         },
         {
             "key": "ai",
-            "label": "AI 评审已执行",
+            "label": "AI 评审已执行，且结论对应当前 head",
             "level": "soft",
-            "ok": False,
-            "skipped": True,
-            "detail": "本期未接入 AI 评审（M2），不参与判定",
+            "ok": ai_ok,
+            "skipped": False,
+            "detail": (
+                ""
+                if ai_ok
+                else "还没有当前 head 的 AI 评审结论，建议先跑一次再验收"
+            ),
         },
         {
             "key": "ci",
@@ -821,11 +847,25 @@ def assign_reviewer(change_set, assignee_id, actor):
     return change_set
 
 
+def _blocks_release(row):
+    """谁能挡住验收：人工意见一律阻断；AI 意见只有「P0 且人工确认」才阻断。
+
+    设计取舍：AI 只给建议、不改代码，也不该事实上有否决权；但人工复核
+    确认过的 P0 值得进硬门禁，否则 AI 的阻断级判断等于白提。
+    """
+    if row.parent_id is not None or row.resolved:
+        return False
+    if not row.is_ai:
+        return True
+    return bool(
+        row.confirmed_by_human
+        and row.severity == ReviewComment.SEVERITY_P0
+    )
+
+
 def _unresolved_main_comments(change_set):
     return [
-        row
-        for row in change_set.comments.all()
-        if row.parent_id is None and not row.resolved
+        row for row in change_set.comments.all() if _blocks_release(row)
     ]
 
 

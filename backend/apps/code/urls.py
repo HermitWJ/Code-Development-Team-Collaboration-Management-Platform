@@ -10,6 +10,7 @@ from apps.code.views import (
     RepoInspectView,
     RepoPreviewView,
 )
+from apps.ai_review.views import ChangeSetAIReviewView
 from apps.code.views_review import (
     ChangeSetCommentListCreateView,
     ChangeSetDetailView,
@@ -74,5 +75,11 @@ urlpatterns = [
         "change-sets/<int:change_set_id>/diff/",
         ChangeSetDiffView.as_view(),
         name="change-set-diff",
+    ),
+    # AI 代码评审：触发一轮 / 读取最近结论与两个汇总面板
+    path(
+        "change-sets/<int:change_set_id>/ai-review/",
+        ChangeSetAIReviewView.as_view(),
+        name="change-set-ai-review",
     ),
 ]
