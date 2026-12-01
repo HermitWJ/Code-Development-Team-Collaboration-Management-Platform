@@ -447,7 +447,9 @@ class CommitDiffView(TeamContextMixin, APIView):
         )
         if row is None:
             raise ApiError(404, "COMMIT_NOT_FOUND", "commit 不存在")
-        repo = git_ops.ensure_mirror(row.project)
+        repo = git_ops.mirror_if_ready(row.project)
+        if repo is None:
+            raise ApiError(400, "REPO_NOT_READY", "项目镜像仓库还不可用")
         files = git_ops.commit_files(repo, sha)
         for item in files:
             item["patch"] = (

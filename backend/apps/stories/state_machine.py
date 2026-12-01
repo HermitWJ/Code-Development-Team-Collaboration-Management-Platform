@@ -8,11 +8,17 @@
 from apps.teams.models import TeamMember
 
 MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
-# 验收环节只认团队负责人：owner 能发布，admin 与验收负责人都不行
-OWNER_ROLES = {TeamMember.ROLE_OWNER}
+# 验收环节只认团队负责人、管理员与验收负责人：
+# 评审与发布都必须是这三类角色，普通成员不能放行。
+REVIEWER_ROLES = {
+    TeamMember.ROLE_OWNER,
+    TeamMember.ROLE_ADMIN,
+    TeamMember.ROLE_ACCEPTOR,
+}
 TERMINAL_STATUSES = {"released", "cancelled"}
 MAIN_STATUSES = [
-    "planning", "developing", "pending_test", "pending_accept", "released"
+    "planning", "developing", "pending_test", "pending_accept",
+    "accepted", "released",
 ]
 
 TRANSITIONS = {
@@ -61,16 +67,22 @@ TRANSITIONS = {
         "allow_assignee": True,
         "label": "测试通过·提交验收",
     },
-    "release": {
+    "accept": {
         "from": ["pending_accept"],
+        "to": "accepted",
+        "roles": REVIEWER_ROLES,
+        "label": "验收通过",
+    },
+    "release": {
+        "from": ["accepted"],
         "to": "released",
-        "roles": OWNER_ROLES,
-        "label": "验收通过·发布",
+        "roles": REVIEWER_ROLES,
+        "label": "发布",
     },
     "accept_reject": {
         "from": ["pending_accept"],
         "to": "developing",
-        "roles": OWNER_ROLES,
+        "roles": REVIEWER_ROLES,
         "require_remark": True,
         "label": "验收不通过·打回开发",
     },
