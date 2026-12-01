@@ -148,6 +148,9 @@ const layout = computed(() => {
     if (node.story_no) {
       pushPill(node.story_no, 'story')
     }
+    if (node.merged) {
+      pushPill('已合入', 'merged')
+    }
 
     // 泳道 0 用树主色，其余泳道（merge 进来的分支）按序取不同颜色
     const laneColor = lane === 0 ? laneColor0 : laneOthers[(lane - 1) % laneOthers.length]
@@ -418,5 +421,12 @@ function select(node) {
 }
 .git-graph__pill--fork text {
   fill: var(--status-branch);
+}
+.git-graph__pill--merged rect {
+  fill: color-mix(in srgb, var(--status-released) 12%, transparent);
+  stroke: var(--status-released);
+}
+.git-graph__pill--merged text {
+  fill: var(--status-released);
 }
 </style>
