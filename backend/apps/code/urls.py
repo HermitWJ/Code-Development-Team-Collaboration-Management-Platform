@@ -1,6 +1,7 @@
 from django.urls import path
 
 from apps.code.views import (
+    CodeAutoSyncView,
     CodeBranchListView,
     CodeGraphView,
     CodeStoryBranchView,
@@ -20,6 +21,7 @@ urlpatterns = [
     ),
     path("commits/<str:sha>/diff/", CommitDiffView.as_view(), name="code-commit-diff"),
     path("sync/", CodeSyncNowView.as_view(), name="code-sync-now"),
+    path("sync/auto/", CodeAutoSyncView.as_view(), name="code-sync-auto"),
     path("projects/inspect/", RepoInspectView.as_view(), name="code-repo-inspect"),
     path("projects/preview/", RepoPreviewView.as_view(), name="code-repo-preview"),
 ]

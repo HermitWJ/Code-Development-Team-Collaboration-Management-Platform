@@ -124,6 +124,41 @@ def calibrate_project(project):
     return synced
 
 
+def sync_project(project, source="auto"):
+    """整个项目对齐一次：拉镜像，分支 head 或迁出点变了就重同步。
+
+    没有 webhook 时的兜底：主线合并后 merge-base 会变，即使分支 head 没动，
+    也要按新基线重算一遍，页面上的「待合入 / 已合入」才跟得上。
+    """
+    repo = git_ops.ensure_mirror(project)
+    base = project.main_branch or "main"
+    heads = git_ops.local_branches(repo)
+    stored = {
+        row.name: row for row in CodeBranch.objects.filter(project=project)
+    }
+    synced = []
+    for name in sorted(heads):
+        if name == base:
+            continue
+        live_fork = git_ops.merge_base(repo, base, name)
+        row = stored.get(name)
+        stale = (
+            row is None
+            or row.head_sha != heads[name]
+            or (live_fork and row.fork_point_sha != live_fork)
+        )
+        if not stale:
+            continue
+        sync_branch(project, name, source=source)
+        synced.append(name)
+    return {
+        "project": project.slug,
+        "branches": len(heads),
+        "synced": synced,
+        "created": 0,
+    }
+
+
 def enqueue_branch_sync(project, branch_name, source="manual", payload=None):
     """同一分支只留一个待执行任务，避免连续 push 堆积重复任务。"""
     task = SyncTask.objects.filter(

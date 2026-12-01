@@ -36,6 +36,8 @@ async function load() {
   }
   loading.value = true
   try {
+    // 没有 webhook：进页面先触发一次自动同步（服务端 60 秒节流），再读数据
+    await codeApi.autoSync(teamId.value, { project_id: project.currentProjectId }).catch(() => null)
     const [projectRows, data] = await Promise.all([
       codeApi.projects(teamId.value),
       codeApi.storyBranches(teamId.value, { project_id: project.currentProjectId }),
@@ -110,6 +112,22 @@ async function syncNow(branch) {
   }
 }
 
+async function syncAll() {
+  busyBranch.value = '__all__'
+  try {
+    const result = await codeApi.syncNow(teamId.value, {
+      project_id: project.currentProjectId,
+    })
+    const count = (result.synced || []).length
+    toast.notify(count ? `同步完成：更新了 ${count} 条分支` : '已是最新，无需同步')
+    await load()
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  } finally {
+    busyBranch.value = ''
+  }
+}
+
 function retry() {
   load().catch((err) => toast.notify(err.message, { tone: 'error' }))
 }
@@ -119,10 +137,10 @@ function retry() {
   <div class="page">
     <div class="page__head">
       <div>
-        <nav class="u-label page__crumb">协作平台 / 代码工程 / 分支查看</nav>
-        <h1 class="display">分支查看</h1>
+        <nav class="u-label page__crumb">协作平台 / 代码工程 / 需求单分支</nav>
+        <h1 class="display">需求单分支</h1>
         <p class="u-muted page__lead">
-          先选需求单看它绑定的开发分支，再下钻看这条分支相对基线（{{ baseBranch }}）的实时提交。
+          按需求单查看：它绑定的开发分支相对基线（{{ baseBranch }}）的提交，基线实时跟随主线。
         </p>
       </div>
       <div class="page__head-right">
@@ -130,6 +148,14 @@ function retry() {
         <span class="page__project">{{ project.currentProject?.name || '未选择' }}</span>
         <span class="u-label">开发分支</span>
         <span class="u-num page__count">{{ branchRows.length }}</span>
+        <button
+          v-if="team.canManage"
+          class="btn btn--sm"
+          :disabled="busyBranch === '__all__'"
+          @click="syncAll"
+        >
+          {{ busyBranch === '__all__' ? '同步中…' : '同步全部' }}
+        </button>
       </div>
     </div>
     <div class="page__rule"></div>
