@@ -60,6 +60,7 @@ const selectedSha = ref('')
 // 基线：默认跟随实时 merge-base；也可手动指定基线分支上的某个提交
 const baselineMode = ref('auto')
 const manualBase = ref('')
+const syncingAll = ref(false)
 
 const baseline = computed(() => graph.value.baseline || {})
 const baselineCandidates = computed(() => graph.value.baseline_candidates || [])
@@ -79,6 +80,8 @@ async function load() {
   if (!teamId.value) return
   loading.value = true
   try {
+    // 没有 webhook：进页面先触发一次自动同步（服务端节流），再读数据
+    await codeApi.autoSync(teamId.value, { project_id: project.currentProjectId || 0 }).catch(() => null)
     const [data, projectRows, branchData] = await Promise.all([
       codeApi.commits(teamId.value, {
         ...filters.value,
@@ -129,6 +132,22 @@ async function loadGraph() {
 
 function onBaselineChange() {
   loadGraph()
+}
+
+async function syncAll() {
+  syncingAll.value = true
+  try {
+    const result = await codeApi.syncNow(teamId.value, {
+      project_id: project.currentProjectId,
+    })
+    const count = (result.synced || []).length
+    toast.notify(count ? `同步完成：更新了 ${count} 条分支` : '已是最新，无需同步')
+    await load()
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  } finally {
+    syncingAll.value = false
+  }
 }
 
 onMounted(async () => {
@@ -252,6 +271,14 @@ async function syncFromLocal() {
         <span class="u-label">当前项目</span>
         <span class="page__project">{{ project.currentProject?.name || '未选择' }}</span>
         <button class="btn btn--sm" @click="load">刷新</button>
+        <button
+          v-if="team.canManage"
+          class="btn btn--sm"
+          :disabled="syncingAll"
+          @click="syncAll"
+        >
+          {{ syncingAll ? '同步中…' : '同步全部' }}
+        </button>
         <button v-if="team.canManage" class="btn btn--primary btn--sm" @click="importOpen = !importOpen">
           {{ importOpen ? '收起导入' : '导入 / 同步' }}
         </button>

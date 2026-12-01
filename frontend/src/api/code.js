@@ -35,6 +35,8 @@ export const codeApi = {
     }),
   syncNow: (teamId, data) =>
     request(`/teams/${teamId}/code/sync/`, { method: 'POST', data }),
+  autoSync: (teamId, data) =>
+    request(`/teams/${teamId}/code/sync/auto/`, { method: 'POST', data }),
   inspectRepo: (teamId, data) =>
     request(`/teams/${teamId}/code/projects/inspect/`, { method: 'POST', data }),
   previewRepo: (teamId, data) =>

@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 from django.utils.decorators import method_decorator
@@ -23,7 +24,7 @@ from rest_framework.views import APIView
 from apps.code import git_ops
 from apps.code.models import CodeBranch
 from apps.code.serializers import CodeBranchSerializer
-from apps.code.sync_service import enqueue_branch_sync, sync_branch
+from apps.code.sync_service import enqueue_branch_sync, sync_branch, sync_project
 from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
 from apps.common.permissions import IsTeamMember
@@ -34,6 +35,8 @@ from apps.teams.serializers import validate_repo_url
 MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
 GRAPH_NODE_LIMIT = 500
 PREVIEW_LIMIT = 50
+# 自动同步节流：项目 id -> 上次自动同步时间戳（进程内即可，丢了最多多同步一次）
+_AUTO_SYNC_AT = {}
 
 
 def get_project(team, project_id):
@@ -158,9 +161,13 @@ class CodeGraphView(TeamContextMixin, APIView):
                     sha__in=[item["sha"] for item in rows],
                 ).select_related("story")
             }
+            # 还没同步进库的提交：统计直接从仓库现算，避免整列显示 +0 / 0 个文件
+            missing = [item["sha"] for item in rows if item["sha"] not in stats][:120]
+            git_stats = {sha: git_ops.commit_stat(repo, sha) for sha in missing}
             nodes = []
             for row in rows[:GRAPH_NODE_LIMIT]:
                 meta = stats.get(row["sha"])
+                live_stat = git_stats.get(row["sha"]) or {}
                 nodes.append(
                     {
                         "sha": row["sha"],
@@ -169,9 +176,13 @@ class CodeGraphView(TeamContextMixin, APIView):
                         "title": row["title"],
                         "author": row["author"],
                         "committed_at": row["committed_at"],
-                        "additions": meta.additions if meta else 0,
-                        "deletions": meta.deletions if meta else 0,
-                        "files_changed": meta.files_changed if meta else 0,
+                        "additions": meta.additions if meta else live_stat.get("additions", 0),
+                        "deletions": meta.deletions if meta else live_stat.get("deletions", 0),
+                        "files_changed": (
+                            meta.files_changed
+                            if meta
+                            else live_stat.get("files_changed", 0)
+                        ),
                         "story_no": meta.story.story_no if meta and meta.story_id else "",
                         "story_id": meta.story_id if meta else 0,
                         "synced": meta is not None,
@@ -452,7 +463,7 @@ class CommitDiffView(TeamContextMixin, APIView):
 
 
 class CodeSyncNowView(TeamContextMixin, APIView):
-    """手动立即同步一条分支，不等 worker。"""
+    """手动立即同步：指定分支就同步一条，不指定就整个项目对齐一次。"""
 
     permission_classes = [IsAuthenticated, IsTeamMember]
 
@@ -461,9 +472,41 @@ class CodeSyncNowView(TeamContextMixin, APIView):
         project = get_project(team, request.data.get("project_id"))
         branch = (request.data.get("branch_name") or "").strip()
         if not branch:
-            raise ApiError(400, "INVALID_PARAM", "请指定分支")
+            result = sync_project(project, source="manual")
+            return Response(result, status=201)
         result = sync_branch(project, branch, source="manual")
         return Response(result, status=201)
+
+
+class CodeAutoSyncView(TeamContextMixin, APIView):
+    """自动同步兜底：没有 webhook 时，进页面顺手把镜像拉一次并对齐基线。
+
+    成员即可触发（只是只读拉取 + 缓存刷新，不改仓库）；同一项目 60 秒内重复
+    进入不会反复同步，避免每次刷页面都跑一遍 git。
+    """
+
+    permission_classes = [IsAuthenticated, IsTeamMember]
+    THROTTLE_SECONDS = 60
+
+    def post(self, request, team_id):
+        team, _ = self.get_team_context(request)
+        project = get_project(team, request.data.get("project_id"))
+        now = time.time()
+        last = _AUTO_SYNC_AT.get(project.id, 0)
+        if now - last < self.THROTTLE_SECONDS:
+            return Response(
+                {
+                    "skipped": True,
+                    "reason": "刚同步过",
+                    "next_allowed_in": int(self.THROTTLE_SECONDS - (now - last)),
+                }
+            )
+        _AUTO_SYNC_AT[project.id] = now
+        try:
+            result = sync_project(project, source="auto")
+        except ApiError as exc:
+            return Response({"skipped": True, "reason": exc.message}, status=200)
+        return Response({**result, "skipped": False})
 
 
 class RepoInspectView(TeamContextMixin, APIView):
