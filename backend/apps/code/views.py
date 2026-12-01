@@ -34,6 +34,8 @@ from apps.teams.serializers import validate_repo_url
 
 MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
 GRAPH_NODE_LIMIT = 500
+# 基线树只给最近 N 条现算统计：每条一次 git 调用，全量算会让接口变慢
+GRAPH_BASE_STATS_LIMIT = 20
 PREVIEW_LIMIT = 50
 # 自动同步节流：项目 id -> 上次自动同步时间戳（进程内即可，丢了最多多同步一次）
 _AUTO_SYNC_AT = {}
@@ -89,6 +91,11 @@ class CodeBranchListView(TeamContextMixin, APIView):
                 },
             }
         )
+
+
+def _has_stat(meta):
+    """库里那条统计是否可信：全零说明当年同步时是合并提交，需要现算。"""
+    return bool(meta.additions or meta.deletions or meta.files_changed)
 
 
 class CodeGraphView(TeamContextMixin, APIView):
@@ -161,13 +168,19 @@ class CodeGraphView(TeamContextMixin, APIView):
                     sha__in=[item["sha"] for item in rows],
                 ).select_related("story")
             }
-            # 还没同步进库的提交：统计直接从仓库现算，避免整列显示 +0 / 0 个文件
-            missing = [item["sha"] for item in rows if item["sha"] not in stats][:120]
+            # 还没同步进库、或库里统计为 0（历史合并提交）的：统计直接现算，
+            # 避免整列显示 +0 / 0 个文件
+            missing = [
+                item["sha"]
+                for item in rows
+                if item["sha"] not in stats or not _has_stat(stats[item["sha"]])
+            ][:120]
             git_stats = {sha: git_ops.commit_stat(repo, sha) for sha in missing}
             nodes = []
             for row in rows[:GRAPH_NODE_LIMIT]:
                 meta = stats.get(row["sha"])
                 live_stat = git_stats.get(row["sha"]) or {}
+                stored_ok = meta is not None and _has_stat(meta)
                 nodes.append(
                     {
                         "sha": row["sha"],
@@ -176,11 +189,19 @@ class CodeGraphView(TeamContextMixin, APIView):
                         "title": row["title"],
                         "author": row["author"],
                         "committed_at": row["committed_at"],
-                        "additions": meta.additions if meta else live_stat.get("additions", 0),
-                        "deletions": meta.deletions if meta else live_stat.get("deletions", 0),
+                        "additions": (
+                            meta.additions
+                            if stored_ok
+                            else live_stat.get("additions", 0)
+                        ),
+                        "deletions": (
+                            meta.deletions
+                            if stored_ok
+                            else live_stat.get("deletions", 0)
+                        ),
                         "files_changed": (
                             meta.files_changed
-                            if meta
+                            if stored_ok
                             else live_stat.get("files_changed", 0)
                         ),
                         "story_no": meta.story.story_no if meta and meta.story_id else "",
@@ -206,6 +227,11 @@ class CodeGraphView(TeamContextMixin, APIView):
             }
             # 右树与左树同源：都取同一个镜像里的最新基线提交，避免两边对不上
             base_rows = git_ops.recent_commits(repo, base_branch, limit=50)
+            # 基线树也要带统计，否则整列显示 +0/0；只对最近 20 条现算，控制请求耗时
+            base_stats = {
+                item["sha"]: git_ops.commit_stat(repo, item["sha"])
+                for item in base_rows[:GRAPH_BASE_STATS_LIMIT]
+            }
             base_nodes = [
                 {
                     "sha": item["sha"],
@@ -214,6 +240,11 @@ class CodeGraphView(TeamContextMixin, APIView):
                     "title": item["title"],
                     "author": item["author"],
                     "committed_at": item["committed_at"],
+                    "additions": base_stats.get(item["sha"], {}).get("additions", 0),
+                    "deletions": base_stats.get(item["sha"], {}).get("deletions", 0),
+                    "files_changed": base_stats.get(item["sha"], {}).get(
+                        "files_changed", 0
+                    ),
                     "refs": [base_branch],
                 }
                 for item in base_rows

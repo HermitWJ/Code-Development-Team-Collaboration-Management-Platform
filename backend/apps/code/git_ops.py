@@ -180,12 +180,41 @@ def branch_commits(repo, base, branch, limit=500):
     return rows
 
 
-def commit_stat(repo, sha):
-    """单个 commit 的增删行数与变更文件数。"""
+def parent_shas(repo, sha):
+    """单个提交的父提交列表（合并提交有两个父）。
+
+    `git show --shortstat` 对合并提交默认不输出 diff，凡是需要"这次提交改了什么"
+    的地方，都得先知道它有没有父、父是谁。
+    """
     git = git_binary()
     result = _run(
-        [git, "-C", str(repo), "show", "--shortstat", "--format=", sha], timeout=GIT_TIMEOUT
+        [git, "-C", str(repo), "rev-list", "--parents", "-n", "1", sha],
+        timeout=GIT_TIMEOUT,
     )
+    if result.returncode != 0:
+        return []
+    parts = result.stdout.split()
+    return parts[1:] if len(parts) > 1 else []
+
+
+def commit_stat(repo, sha):
+    """单个 commit 的增删行数与变更文件数。
+
+    合并提交在 `git show --shortstat` 下没有任何输出（git 默认不展开 merge
+    diff），所以统一按「第一父提交 → 本提交」的净差异计算；普通提交与原来的
+    结果完全一致，根提交（无父）才回退到 git show。
+    """
+    git = git_binary()
+    parents = parent_shas(repo, sha)
+    if parents:
+        args = [
+            git, "-C", str(repo), "diff", "--shortstat", parents[0], sha,
+        ]
+    else:
+        args = [
+            git, "-C", str(repo), "show", "--shortstat", "--format=", sha,
+        ]
+    result = _run(args, timeout=GIT_TIMEOUT)
     stat = {"additions": 0, "deletions": 0, "files_changed": 0}
     if result.returncode != 0:
         return stat
@@ -202,11 +231,16 @@ def commit_stat(repo, sha):
 
 
 def commit_files(repo, sha):
-    """变更文件列表与每个文件的增删行。"""
+    """变更文件列表与每个文件的增删行（合并提交按第一父提交算）。"""
     git = git_binary()
-    result = _run(
-        [git, "-C", str(repo), "show", "--numstat", "--format=", sha], timeout=GIT_TIMEOUT
-    )
+    parents = parent_shas(repo, sha)
+    if parents:
+        args = [git, "-C", str(repo), "diff", "--numstat", parents[0], sha]
+    else:
+        args = [
+            git, "-C", str(repo), "show", "--numstat", "--format=", sha,
+        ]
+    result = _run(args, timeout=GIT_TIMEOUT)
     files = []
     for line in result.stdout.splitlines():
         parts = line.split("\t")
@@ -225,15 +259,23 @@ def commit_files(repo, sha):
 
 
 def commit_patch(repo, sha, path):
-    """单个文件的 diff 原文；过长截断。patch 实时取，不落库。"""
+    """单个文件的 diff 原文；过长截断。patch 实时取，不落库。
+
+    合并提交同样要按第一父提交算，否则详情页会显示"这次合并没有改动"。
+    """
     git = git_binary()
-    result = _run(
-        [
+    parents = parent_shas(repo, sha)
+    if parents:
+        args = [
+            git, "-C", str(repo), "diff", "--unified=3", "--no-color",
+            parents[0], sha, "--", path,
+        ]
+    else:
+        args = [
             git, "-C", str(repo), "show", "--format=", "--unified=3",
             "--no-color", sha, "--", path,
-        ],
-        timeout=GIT_TIMEOUT,
-    )
+        ]
+    result = _run(args, timeout=GIT_TIMEOUT)
     if result.returncode != 0:
         return ""
     text = result.stdout
@@ -471,18 +513,110 @@ def merge_progress(repo, base_branch, head_sha, fork_point_sha=""):
     return merged, pending, pending == 0
 
 
-def recent_commits(repo, ref, limit=50):
-    """最近 N 条提交（含父提交列表），用于创建项目时预览主干。"""
+def show_file(repo, ref, path, start=1, end=None, max_lines=200):
+    """读某个 ref 下的文件片段（只读，不 checkout、不写工作区）。
+
+    AI 评审要看 diff 之外的上下文（例如 view 头部的权限装饰器），
+    这块能力只能按需读，不能整文件塞进上下文。
+    """
+    git = git_binary()
+    result = _run(
+        [git, "-C", str(repo), "show", f"{ref}:{path}"], timeout=GIT_TIMEOUT
+    )
+    if result.returncode != 0:
+        return None
+    lines = result.stdout.splitlines()
+    total = len(lines)
+    start = max(1, int(start or 1))
+    stop = total if end is None else min(total, int(end))
+    stop = min(stop, start - 1 + max_lines)
+    if start > total:
+        return {
+            "path": path,
+            "ref": ref,
+            "total_lines": total,
+            "start": start,
+            "end": start,
+            "text": "",
+            "truncated": False,
+        }
+    return {
+        "path": path,
+        "ref": ref,
+        "total_lines": total,
+        "start": start,
+        "end": stop,
+        "text": "\n".join(lines[start - 1:stop]),
+        "truncated": stop < total,
+    }
+
+
+def grep(repo, ref, pattern, glob=None, limit=50):
+    """在某个 ref 的代码里按扩展正则搜索（只读）。
+
+    冗余判断（仓内是否已有同类实现）和越权判断（是否已有按 team 过滤的
+    写法）都依赖它，所以结果必须带行号。
+    """
+    git = git_binary()
+    args = [
+        git, "-C", str(repo), "grep", "-n", "-I", "--no-color",
+        "-E", "-e", pattern, ref,
+    ]
+    if glob:
+        args += ["--", glob]
+    result = _run(args, timeout=GIT_TIMEOUT)
+    if result.returncode not in (0, 1):
+        return []
+    prefix = f"{ref}:"
+    rows = []
+    for raw in result.stdout.splitlines()[:limit]:
+        line = raw[len(prefix):] if raw.startswith(prefix) else raw
+        parts = line.split(":", 2)
+        if len(parts) < 3:
+            continue
+        path, line_no, text = parts
+        try:
+            line_no = int(line_no)
+        except ValueError:
+            continue
+        rows.append({"path": path, "line_no": line_no, "text": text[:300]})
+    return rows
+
+
+def blame_line(repo, ref, path, line_no):
+    """某一行在 ref 上由哪个提交引入，用于把意见归属到 commit。"""
+    if not path or not line_no:
+        return ""
     git = git_binary()
     result = _run(
         [
-            git, "-C", str(repo), "log", "--reverse", f"--max-count={limit}",
-            "--date=iso-strict",
-            "--format=%H%x1f%P%x1f%an%x1f%aI%x1f%s%x1f%b%x1e",
-            ref,
+            git, "-C", str(repo), "blame", "-L", f"{line_no},{line_no}",
+            "--porcelain", ref, "--", path,
         ],
         timeout=GIT_TIMEOUT,
     )
+    if result.returncode != 0:
+        return ""
+    first = result.stdout.splitlines()[0] if result.stdout else ""
+    sha = first.split(" ", 1)[0].strip()
+    return sha if len(sha) >= 7 else ""
+
+
+def recent_commits(repo, ref, limit=50, path=None):
+    """最近 N 条提交（含父提交列表），用于创建项目时预览主干。
+
+    path 非空时只看该文件的提交历史（AI 评审判断"是否同一处反复返工"）。
+    """
+    git = git_binary()
+    args = [
+        git, "-C", str(repo), "log", "--reverse", f"--max-count={limit}",
+        "--date=iso-strict",
+        "--format=%H%x1f%P%x1f%an%x1f%aI%x1f%s%x1f%b%x1e",
+        ref,
+    ]
+    if path:
+        args += ["--", path]
+    result = _run(args, timeout=GIT_TIMEOUT)
     if result.returncode != 0:
         raise ApiError(400, "GIT_LOG_FAILED", f"读取 {ref} 的提交失败")
     rows = []
