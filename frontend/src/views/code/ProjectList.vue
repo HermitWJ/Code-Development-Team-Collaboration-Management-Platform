@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import GitGraph from '../../components/GitGraph.vue'
+import ProjectFormModal from './components/ProjectFormModal.vue'
 import { codeApi } from '../../api/code'
 import { repoLinks } from '../../config/constants'
 import { useProjectStore } from '../../stores/project'
@@ -19,29 +19,10 @@ const teamId = computed(() => Number(route.params.teamId) || 0)
 const projects = ref([])
 const loading = ref(false)
 const error = ref('')
-const editingId = ref(null)
-const busy = ref(false)
-const formError = ref('')
 
-// 仓库连通性检查与提交树预览
-const inspectBusy = ref(false)
-const inspectError = ref('')
-const repoBranches = ref([])
-const previewBusy = ref(false)
-const previewNodes = ref([])
-const previewOpen = ref(false)
-
-const emptyForm = () => ({
-  name: '',
-  slug: '',
-  repo_url: '',
-  clone_url: '',
-  main_branch: 'main',
-  local_repo_path: '',
-  description: '',
-  sync_enabled: false,
-})
-const form = ref(emptyForm())
+// 新建 / 编辑走弹窗，页面左侧只保留项目列表
+const modalOpen = ref(false)
+const editingProject = ref(null)
 
 async function load() {
   if (!teamId.value) return
@@ -63,120 +44,19 @@ function links(row) {
   return repoLinks(row.repo_url, row.main_branch)
 }
 
+function openCreate() {
+  editingProject.value = null
+  modalOpen.value = true
+}
+
 function startEdit(row) {
-  editingId.value = row.id
-  form.value = {
-    name: row.name,
-    slug: row.slug,
-    repo_url: row.repo_url || '',
-    clone_url: row.clone_url || '',
-    main_branch: row.main_branch || 'main',
-    local_repo_path: row.local_repo_path || '',
-    description: row.description || '',
-    sync_enabled: !!row.sync_enabled,
-  }
-  formError.value = ''
-  inspectError.value = ''
-  repoBranches.value = []
-  previewNodes.value = []
-  previewOpen.value = false
+  editingProject.value = row
+  modalOpen.value = true
 }
 
-function resetForm() {
-  editingId.value = null
-  form.value = emptyForm()
-  formError.value = ''
-  inspectError.value = ''
-  repoBranches.value = []
-  previewNodes.value = []
-  previewOpen.value = false
-}
-
-async function refreshProjectContext() {
+async function onSaved() {
+  await load()
   await project.loadProjects(teamId.value)
-}
-
-async function inspectRepo() {
-  if (!form.value.repo_url.trim()) {
-    inspectError.value = '请先填写仓库地址'
-    return
-  }
-  inspectBusy.value = true
-  inspectError.value = ''
-  repoBranches.value = []
-  previewNodes.value = []
-  previewOpen.value = false
-  try {
-    const result = await codeApi.inspectRepo(teamId.value, {
-      repo_url: form.value.repo_url.trim(),
-    })
-    repoBranches.value = result.branches || []
-    toast.notify(`仓库可达，远端分支 ${repoBranches.value.length} 个`)
-  } catch (err) {
-    inspectError.value = err.message
-  } finally {
-    inspectBusy.value = false
-  }
-}
-
-async function previewTree() {
-  if (!form.value.repo_url.trim()) {
-    inspectError.value = '请先填写仓库地址'
-    return
-  }
-  previewBusy.value = true
-  inspectError.value = ''
-  try {
-    const result = await codeApi.previewRepo(teamId.value, {
-      repo_url: form.value.repo_url.trim(),
-      branch: form.value.main_branch || 'main',
-    })
-    previewNodes.value = result.nodes || []
-    previewOpen.value = true
-  } catch (err) {
-    inspectError.value = err.message
-  } finally {
-    previewBusy.value = false
-  }
-}
-
-function pickBranch(name) {
-  form.value.main_branch = name
-  previewOpen.value = false
-}
-
-async function submit() {
-  if (!form.value.name.trim() || (!editingId.value && !form.value.slug.trim())) {
-    formError.value = '请填写项目名与项目标识'
-    return
-  }
-  busy.value = true
-  formError.value = ''
-  try {
-    const payload = {
-      ...form.value,
-      name: form.value.name.trim(),
-      repo_url: form.value.repo_url.trim(),
-      clone_url: form.value.clone_url.trim(),
-      main_branch: form.value.main_branch.trim() || 'main',
-      local_repo_path: form.value.local_repo_path.trim(),
-    }
-    if (editingId.value) {
-      delete payload.slug
-      await codeApi.updateProject(teamId.value, editingId.value, payload)
-      toast.notify('项目已保存')
-    } else {
-      await codeApi.createProject(teamId.value, payload)
-      toast.notify('项目已创建')
-    }
-    resetForm()
-    await load()
-    await refreshProjectContext()
-  } catch (err) {
-    formError.value = err.message
-  } finally {
-    busy.value = false
-  }
 }
 
 async function remove(row) {
@@ -188,7 +68,7 @@ async function remove(row) {
   try {
     await codeApi.removeProject(teamId.value, row.id)
     await load()
-    await refreshProjectContext()
+    await project.loadProjects(teamId.value)
     toast.notify(`项目 ${row.slug} 已删除`)
   } catch (err) {
     toast.notify(err.message, { tone: 'error' })
@@ -221,12 +101,15 @@ function viewCommits(row) {
         <nav class="u-label page__crumb">协作平台 / 团队与项目管理 / 项目管理</nav>
         <h1 class="display">项目管理</h1>
         <p class="u-muted page__lead">
-          一个团队下可以有多个项目；每个项目绑定自己的代码仓库与 main 基线分支，全站数据按当前项目隔离。
+          一个团队下可以有多个项目；每个项目绑定自己的代码仓库与基线分支，全站数据按当前项目隔离。
         </p>
       </div>
       <div class="page__head-right">
         <span class="u-label">项目数</span>
         <span class="u-num page__count">{{ projects.length }}</span>
+        <button v-if="team.canManage" class="btn btn--primary btn--sm" @click="openCreate">
+          ＋ 新建项目
+        </button>
       </div>
     </div>
     <div class="page__rule"></div>
@@ -237,159 +120,74 @@ function viewCommits(row) {
       <button class="btn" @click="load">重试加载</button>
     </div>
 
-    <div class="grid">
-      <div class="projects">
-        <div v-if="!projects.length && !loading" class="card empty-card">
-          <div class="state-block__title">还没有项目</div>
-          <div class="field__hint">用右侧表单创建第一个项目，再绑定代码仓库。</div>
-        </div>
-        <section v-for="row in projects" :key="row.id" class="card project">
-          <div class="card__head">
-            <div>
-              <h2 class="card__title">{{ row.name }}</h2>
-              <span class="u-mono project__slug">{{ row.slug }}</span>
-            </div>
-            <span class="u-label">{{ row.story_count }} 需求 · {{ row.commit_count }} commit</span>
-          </div>
-          <p v-if="row.description" class="u-muted project__desc">{{ row.description }}</p>
-          <div class="meta-grid">
-            <div>
-              <div class="meta-grid__key">代码仓库</div>
-              <div class="meta-grid__value project__repo">
-                <a v-if="links(row).repo" :href="links(row).repo" target="_blank" rel="noopener">
-                  {{ row.repo_url }} ↗
-                </a>
-                <span v-else>{{ row.repo_url || '未绑定' }}</span>
-              </div>
-            </div>
-            <div>
-              <div class="meta-grid__key">main 基线分支</div>
-              <div class="meta-grid__value">
-                <a v-if="links(row).branch" :href="links(row).branch" target="_blank" rel="noopener"
-                  class="u-mono">{{ row.main_branch }} ↗</a>
-                <span v-else class="u-mono">{{ row.main_branch }}</span>
-              </div>
-            </div>
-            <div class="meta-grid__full">
-              <div class="meta-grid__key">克隆地址（私有仓库可选，用只读 Deploy Key）</div>
-              <div class="meta-grid__value u-mono">{{ row.clone_url || '与仓库地址相同' }}</div>
-            </div>
-            <div class="meta-grid__full">
-              <div class="meta-grid__key">定时同步</div>
-              <div class="meta-grid__value">
-                {{ row.sync_enabled ? '已开启（定时校准分支 head）' : '未开启' }}
-                <span v-if="row.webhook_token" class="u-mono project__webhook">
-                  · webhook /api/v1/webhooks/git/{{ row.webhook_token }}
-                </span>
-              </div>
-            </div>
-          </div>
-          <div class="card__actions">
-            <button class="btn btn--sm" @click="viewStories(row)">查看需求单</button>
-            <button class="btn btn--sm" @click="viewCommits(row)">查看提交</button>
-            <template v-if="team.canManage">
-              <button class="btn btn--sm" @click="startEdit(row)">编辑</button>
-              <button class="btn btn--sm btn--danger" @click="remove(row)">删除</button>
-            </template>
-          </div>
-        </section>
+    <div v-else-if="!projects.length && !loading" class="card empty-card">
+      <div class="state-block__title">还没有项目</div>
+      <div class="field__hint">
+        点右上角「新建项目」创建第一个项目，再绑定代码仓库。
       </div>
+    </div>
 
-      <section class="card form-card">
+    <div v-else class="projects">
+      <section v-for="row in projects" :key="row.id" class="card project">
         <div class="card__head">
-          <h2 class="card__title">{{ editingId ? '编辑项目' : '新建项目' }}</h2>
-          <button v-if="editingId" class="btn btn--quiet btn--sm" @click="resetForm">取消编辑</button>
-        </div>
-        <div class="field">
-          <label class="field__label">项目名 <em>*</em></label>
-          <input v-model="form.name" class="underline-input" placeholder="例如：星河前端" />
-        </div>
-        <div class="field">
-          <label class="field__label">项目标识 <em>*</em></label>
-          <input
-            v-model="form.slug"
-            class="underline-input u-mono"
-            placeholder="STAR-WEB"
-            maxlength="32"
-            :disabled="!!editingId"
-          />
-          <div class="field__hint">创建后不可修改；字母、数字、点、下划线与短横线</div>
-        </div>
-        <div class="field">
-          <label class="field__label">代码仓库地址</label>
-          <input
-            v-model="form.repo_url"
-            class="underline-input u-mono"
-            placeholder="https://github.com/org/repo.git"
-          />
-          <div class="field__hint">填完可以先「检查仓库」，确认能连通并看到远端分支</div>
-          <div class="inspect-actions">
-            <button class="btn btn--sm" :disabled="inspectBusy" @click="inspectRepo">
-              {{ inspectBusy ? '检查中…' : '检查仓库' }}
-            </button>
-            <button class="btn btn--sm" :disabled="previewBusy" @click="previewTree">
-              {{ previewBusy ? '读取中…' : '预览提交树' }}
-            </button>
+          <div>
+            <h2 class="card__title">{{ row.name }}</h2>
+            <span class="u-mono project__slug">{{ row.slug }}</span>
           </div>
-          <div v-if="inspectError" class="field__error">{{ inspectError }}</div>
-          <div v-if="repoBranches.length" class="branch-picker">
-            <span class="u-label">远端分支</span>
-            <button
-              v-for="item in repoBranches"
-              :key="item.name"
-              class="btn btn--quiet btn--sm u-mono"
-              @click="pickBranch(item.name)"
-            >
-              {{ item.name }}
-            </button>
+          <span class="u-label">{{ row.story_count }} 需求 · {{ row.commit_count }} commit</span>
+        </div>
+        <p v-if="row.description" class="u-muted project__desc">{{ row.description }}</p>
+        <div class="meta-grid">
+          <div>
+            <div class="meta-grid__key">代码仓库</div>
+            <div class="meta-grid__value project__repo">
+              <a v-if="links(row).repo" :href="links(row).repo" target="_blank" rel="noopener">
+                {{ row.repo_url }} ↗
+              </a>
+              <span v-else>{{ row.repo_url || '未绑定' }}</span>
+            </div>
+          </div>
+          <div>
+            <div class="meta-grid__key">基线分支</div>
+            <div class="meta-grid__value">
+              <a v-if="links(row).branch" :href="links(row).branch" target="_blank" rel="noopener"
+                class="u-mono">{{ row.main_branch }} ↗</a>
+              <span v-else class="u-mono">{{ row.main_branch }}</span>
+            </div>
+          </div>
+          <div class="meta-grid__full">
+            <div class="meta-grid__key">克隆地址（私有仓库可选，用只读 Deploy Key）</div>
+            <div class="meta-grid__value u-mono">{{ row.clone_url || '与仓库地址相同' }}</div>
+          </div>
+          <div class="meta-grid__full">
+            <div class="meta-grid__key">定时同步</div>
+            <div class="meta-grid__value">
+              {{ row.sync_enabled ? '已开启（定时校准分支 head）' : '未开启' }}
+              <span v-if="row.webhook_token" class="u-mono project__webhook">
+                · webhook /api/v1/webhooks/git/{{ row.webhook_token }}
+              </span>
+            </div>
           </div>
         </div>
-        <div v-if="previewOpen" class="preview-box">
-          <div class="u-label">预览：{{ form.main_branch }} 最近提交</div>
-          <GitGraph :nodes="previewNodes" />
-        </div>
-        <div class="field">
-          <label class="field__label">main 分支</label>
-          <input v-model="form.main_branch" class="underline-input u-mono" placeholder="main" />
-        </div>
-        <div class="field">
-          <label class="field__label">克隆地址（可选）</label>
-          <input
-            v-model="form.clone_url"
-            class="underline-input u-mono"
-            placeholder="git@github.com:org/repo.git"
-          />
-          <div class="field__hint">私有仓库填带只读 Deploy Key 的 SSH 地址；只读，不写回</div>
-        </div>
-        <div class="field">
-          <label class="field__label">本地仓库路径（可选）</label>
-          <input
-            v-model="form.local_repo_path"
-            class="underline-input u-mono"
-            placeholder="D:/repos/star-web"
-          />
-          <div class="field__hint">配置后可在需求单详情按 main..开发分支 同步真实 commit</div>
-        </div>
-        <div class="field">
-          <label class="u-label field__label-inline">
-            <input v-model="form.sync_enabled" type="checkbox" />
-            参与定时同步校准
-          </label>
-          <div class="field__hint">开启后，worker 会定期比对远端分支 head，把漏掉的事件补齐</div>
-        </div>
-        <div class="field">
-          <label class="field__label">说明</label>
-          <input v-model="form.description" class="underline-input" placeholder="项目用途" />
-        </div>
-        <div v-if="formError" class="field__error">{{ formError }}</div>
         <div class="card__actions">
-          <button v-if="team.canManage" class="btn btn--primary btn--sm" :disabled="busy" @click="submit">
-            {{ busy ? '保存中…' : editingId ? '保存修改' : '＋ 创建项目' }}
-          </button>
-          <span v-else class="field__hint">只有创建者或管理员可以维护项目</span>
+          <button class="btn btn--sm" @click="viewStories(row)">查看需求单</button>
+          <button class="btn btn--sm" @click="viewCommits(row)">查看提交</button>
+          <template v-if="team.canManage">
+            <button class="btn btn--sm" @click="startEdit(row)">编辑</button>
+            <button class="btn btn--sm btn--danger" @click="remove(row)">删除</button>
+          </template>
         </div>
       </section>
     </div>
+
+    <ProjectFormModal
+      v-if="modalOpen"
+      :team-id="teamId"
+      :project="editingProject"
+      :can-manage="team.canManage"
+      @close="modalOpen = false"
+      @saved="onSaved"
+    />
   </div>
 </template>
 
@@ -411,12 +209,6 @@ function viewCommits(row) {
 .page__head-right { display: flex; align-items: center; gap: var(--space-3); }
 .page__count { font-size: var(--fs-h2); font-weight: 600; }
 .page__rule { height: 2px; background: var(--line-base); margin-bottom: var(--space-8); }
-.grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 380px;
-  gap: var(--gutter);
-  align-items: start;
-}
 .projects { display: flex; flex-direction: column; gap: var(--space-4); }
 .card {
   border: 1px solid var(--line-base);
@@ -454,36 +246,10 @@ function viewCommits(row) {
   padding-top: var(--space-4);
   border-top: 1px solid var(--line-hair);
 }
-.form-card { position: sticky; top: var(--space-6); }
-.field { margin-bottom: var(--space-5); }
-.field__label { display: block; font-size: var(--fs-label); color: var(--ink-2); margin-bottom: var(--space-2); }
-.field__label em { color: var(--signal-error); font-style: normal; }
-.field__label-inline { display: flex; align-items: center; gap: var(--space-2); }
-.field__hint { margin-top: var(--space-2); font-size: var(--fs-label); color: var(--ink-3); }
-.field__error { margin-top: var(--space-2); color: var(--signal-error); font-size: var(--fs-label); }
-.underline-input {
-  width: 100%;
-  padding: var(--space-2) 0;
-  border: 0;
-  border-bottom: 1px solid var(--line-base);
-  background: transparent;
-  color: var(--ink);
-  font-size: var(--fs-body);
-}
-.underline-input:focus { outline: none; border-bottom-color: var(--accent); }
-.inspect-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
-.branch-picker {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
-  align-items: center;
-}
-.preview-box { margin-bottom: var(--space-5); }
-.preview-box .u-label { display: block; margin-bottom: var(--space-2); }
 .empty-card { padding: var(--space-8); text-align: center; }
-@media (max-width: 1080px) {
-  .grid { grid-template-columns: minmax(0, 1fr); }
-  .form-card { position: static; }
+.field__hint { margin-top: var(--space-2); font-size: var(--fs-label); color: var(--ink-3); }
+@media (max-width: 992px) {
+  .page__head { flex-direction: column; align-items: flex-start; }
+  .meta-grid { grid-template-columns: 1fr; }
 }
 </style>

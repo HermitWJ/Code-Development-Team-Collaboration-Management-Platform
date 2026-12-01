@@ -144,7 +144,7 @@ function openStory() {
         <nav class="u-label page__crumb">协作平台 / 代码工程 / 代码提交 / commit 详情</nav>
         <h1 class="display">Commit 详情</h1>
         <p class="u-muted page__lead">
-          {{ project.currentProject?.name || '当前项目' }} 下，开发分支相对 main 基线的一条新增提交。
+          {{ project.currentProject?.name || '当前项目' }} 下，开发分支相对基线的一条新增提交。
         </p>
       </div>
       <button class="btn btn--sm" @click="router.push({ name: 'code-commits', params: { teamId } })">

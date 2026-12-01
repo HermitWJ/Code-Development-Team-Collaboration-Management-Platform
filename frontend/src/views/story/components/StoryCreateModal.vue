@@ -139,7 +139,7 @@ async function submit() {
               class="underline-input u-mono"
               placeholder="feature/STAR-1024"
             />
-            <div class="field__hint">绑定时自动把所选项目的 main 分支记录为基线</div>
+            <div class="field__hint">绑定时自动把所选项目的基线分支记录下来</div>
           </div>
 
           <div class="meta-grid" style="margin-bottom: var(--space-6)">
