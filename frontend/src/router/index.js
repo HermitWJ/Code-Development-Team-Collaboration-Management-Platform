@@ -9,6 +9,8 @@ import BranchList from '../views/code/BranchList.vue'
 import CommitDetail from '../views/code/CommitDetail.vue'
 import CommitList from '../views/code/CommitList.vue'
 import ProjectList from '../views/code/ProjectList.vue'
+import ReviewDetail from '../views/code/ReviewDetail.vue'
+import ReviewList from '../views/code/ReviewList.vue'
 import StoryManage from '../views/story/StoryManage.vue'
 
 const routes = [
@@ -63,6 +65,16 @@ const routes = [
         path: 'teams/:teamId/code/commits/:sha',
         name: 'code-commit-detail',
         component: CommitDetail,
+      },
+      {
+        path: 'teams/:teamId/reviews',
+        name: 'code-reviews',
+        component: ReviewList,
+      },
+      {
+        path: 'teams/:teamId/reviews/:changeSetId',
+        name: 'code-review-detail',
+        component: ReviewDetail,
       },
     ],
   },

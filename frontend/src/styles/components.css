@@ -295,6 +295,7 @@
 .status-chip[data-tone="developing"] { --tone-color: var(--status-developing); }
 .status-chip[data-tone="pending_test"] { --tone-color: var(--status-pending-test); }
 .status-chip[data-tone="pending_accept"] { --tone-color: var(--status-pending-accept); }
+.status-chip[data-tone="accepted"] { --tone-color: var(--status-accepted); }
 .status-chip[data-tone="released"] { --tone-color: var(--status-released); }
 .status-chip[data-tone="branch"] {
   --tone-color: var(--status-branch);
@@ -336,6 +337,7 @@
 .status-mark[data-tone="developing"] { --tone-color: var(--status-developing); }
 .status-mark[data-tone="pending_test"] { --tone-color: var(--status-pending-test); }
 .status-mark[data-tone="pending_accept"] { --tone-color: var(--status-pending-accept); }
+.status-mark[data-tone="accepted"] { --tone-color: var(--status-accepted); }
 .status-mark[data-tone="released"] { --tone-color: var(--status-released); font-weight: 600; }
 .status-mark[data-tone="branch"] { --tone-color: var(--status-branch); border-bottom: 1px dashed; }
 /* 旧 tone 别名，兼容历史数据 */
@@ -381,13 +383,13 @@
 }
 .progress-mini__label[data-tone="branch"] { color: var(--status-branch); }
 
-/* ---------- 状态进度：详情五步横向流程图 ---------- */
+/* ---------- 状态进度：详情六步横向流程图 ---------- */
 .progress-flow {
   padding: var(--space-2) 0 var(--space-4);
 }
 .progress-flow__steps {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 .progress-flow__step {
   position: relative;

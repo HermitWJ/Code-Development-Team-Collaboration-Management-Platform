@@ -4,6 +4,7 @@ export const STATUS_LABELS = {
   developing: '开发中',
   pending_test: '待测试',
   pending_accept: '待验收',
+  accepted: '验收通过',
   released: '已发布',
   cancelled: '已取消',
   suspended: '已挂起',
@@ -16,6 +17,7 @@ export const STATUS_TONES = {
   developing: 'developing',
   pending_test: 'pending_test',
   pending_accept: 'pending_accept',
+  accepted: 'accepted',
   released: 'released',
   cancelled: 'branch',
   suspended: 'branch',
@@ -26,6 +28,7 @@ export const STATUS_GLYPHS = {
   developing: '◐',
   pending_test: '◇',
   pending_accept: '◆',
+  accepted: '◉',
   released: '✓',
   cancelled: '×',
   suspended: '∥',
@@ -36,12 +39,13 @@ export const STATUS_OPTIONS = [
   ...Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label })),
 ]
 
-// 状态主线：五步五色；已取消 / 已挂起走旁路，不塞进主线
+// 状态主线：六步；已取消 / 已挂起走旁路，不塞进主线
 export const STATUS_STEPS = [
   { key: 'planning', label: '规划中', tone: 'planning' },
   { key: 'developing', label: '开发中', tone: 'developing' },
   { key: 'pending_test', label: '待测试', tone: 'pending_test' },
   { key: 'pending_accept', label: '待验收', tone: 'pending_accept' },
+  { key: 'accepted', label: '验收通过', tone: 'accepted' },
   { key: 'released', label: '已发布', tone: 'released' },
 ]
 
@@ -67,6 +71,40 @@ export const ROLE_LABELS = {
   acceptor: '验收负责人',
   member: '成员',
 }
+
+// 变更集状态：颜色复用主线五态，避免再引一套色板
+export const REVIEW_STATUS_LABELS = {
+  draft: '草稿',
+  in_review: '评审中',
+  changes_requested: '待修改',
+  approved: '已通过',
+  merged: '已合并',
+  abandoned: '已废弃',
+}
+
+export const REVIEW_STATUS_TONES = {
+  draft: 'planning',
+  in_review: 'developing',
+  changes_requested: 'pending_accept',
+  approved: 'released',
+  merged: 'released',
+  abandoned: 'branch',
+}
+
+export const REVIEW_STATUS_OPTIONS = [
+  { value: '', label: '全部状态' },
+  ...Object.entries(REVIEW_STATUS_LABELS).map(([value, label]) => ({ value, label })),
+]
+
+export const SEVERITY_LABELS = {
+  p0: 'P0 · 阻断',
+  p1: 'P1 · 严重',
+  p2: 'P2 · 建议',
+}
+
+export const SEVERITY_OPTIONS = Object.entries(SEVERITY_LABELS).map(
+  ([value, label]) => ({ value, label })
+)
 
 export const ASSIGNABLE_ROLES = [
   { value: 'member', label: '成员' },

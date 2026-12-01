@@ -32,6 +32,7 @@
   --status-developing: #5FA8F5;
   --status-pending-test: #B98AF0;
   --status-pending-accept: #E8AF55;
+  --status-accepted: #6FC7C0;
   --status-released: #4CC2A1;
   --status-branch: #9A8C80;
   --status-soft-alpha: 0.16;
@@ -107,6 +108,7 @@
   --status-developing: #2563A8;
   --status-pending-test: #7A4BB5;
   --status-pending-accept: #A86A12;
+  --status-accepted: #2F8F88;
   --status-released: #0E8F72;
   --status-branch: #8A7B70;
   --status-soft-alpha: 0.12;
