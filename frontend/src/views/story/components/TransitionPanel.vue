@@ -18,12 +18,35 @@ const busy = ref(false)
 
 const actions = computed(() => props.detail?.available_actions || [])
 const status = computed(() => props.detail?.status || '')
+const gate = computed(() => props.detail?.code_review_gate || null)
+const gatePassed = computed(() => (gate.value ? gate.value.passed !== false : true))
+const gateMissing = computed(() =>
+  (gate.value?.items || []).filter((item) => !item.skipped && !item.ok)
+)
+const acceptBlocked = computed(
+  () => status.value === 'pending_accept' && !gatePassed.value
+)
+const isGatedAction = (action) =>
+  action.action === 'accept' || action.action === 'release'
+
+function applyResult(result) {
+  pending.value = null
+  remark.value = ''
+  emit('updated', result.story)
+  toast.notify(
+    `${STATUS_LABELS[result.from_status] || result.from_status} → ${STATUS_LABELS[result.to_status] || result.to_status}`
+  )
+}
 
 async function run(action, text) {
   if (!action || busy.value) return
   // 后端 require_remark 是唯一权威；前端再挡一次，回车也不能提交空理由
   if (action.require_remark && !(text || '').trim()) {
     toast.notify('请填写说明或原因', { tone: 'error' })
+    return
+  }
+  if (isGatedAction(action) && !gatePassed.value) {
+    toast.notify('代码评审通过后才能验收', { tone: 'error' })
     return
   }
   busy.value = true
@@ -33,15 +56,13 @@ async function run(action, text) {
       version: props.detail.version,
       remark: text || '',
     })
-    pending.value = null
-    remark.value = ''
-    emit('updated', result.story)
-    toast.notify(
-      `${STATUS_LABELS[result.from_status] || result.from_status} → ${STATUS_LABELS[result.to_status] || result.to_status}`
-    )
+    applyResult(result)
   } catch (err) {
     if (err.code === 'VERSION_CONFLICT') {
       toast.notify('状态已被别人改过，正在刷新', { tone: 'error' })
+      emit('refresh')
+    } else if (err.code === 'CODE_REVIEW_GATE') {
+      toast.notify(err.message, { tone: 'error' })
       emit('refresh')
     } else {
       toast.notify(err.message, { tone: 'error' })
@@ -75,6 +96,24 @@ function submitRemark() {
       <span class="u-mono">v{{ detail?.version }}</span>
     </div>
 
+    <div v-if="acceptBlocked" class="trans__gate">
+      <div class="u-label">验收通过按钮已锁定</div>
+      <ul class="trans__gate-items">
+        <li v-for="item in gateMissing" :key="item.key">
+          <span class="trans__gate-mark">✕</span>
+          <span>{{ item.label }}</span>
+          <span v-if="item.detail" class="trans__gate-detail">{{ item.detail }}</span>
+        </li>
+        <li v-if="!gateMissing.length">
+          <span class="trans__gate-mark">✕</span>
+          <span>代码评审还未通过</span>
+        </li>
+      </ul>
+      <div class="field__hint">
+        需要团队管理员或验收负责人在「代码评审」里通过后才能验收。
+      </div>
+    </div>
+
     <div v-if="actions.length" class="trans__actions">
       <span class="u-label">可执行</span>
       <button
@@ -82,8 +121,12 @@ function submitRemark() {
         :key="action.action"
         class="btn btn--sm"
         :class="{ 'trans__action--remark': action.require_remark }"
-        :disabled="busy"
-        :title="`流转到 ${STATUS_LABELS[action.to_status] || action.to_status || ''}`"
+        :disabled="busy || (isGatedAction(action) && !gatePassed)"
+        :title="
+          isGatedAction(action) && !gatePassed
+            ? '代码评审通过后才能验收'
+            : `流转到 ${STATUS_LABELS[action.to_status] || action.to_status || ''}`
+        "
         @click="choose(action)"
       >
         {{ action.label }}
@@ -149,5 +192,30 @@ function submitRemark() {
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-3);
+}
+.trans__gate {
+  margin-bottom: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--signal-error);
+}
+.trans__gate-items {
+  list-style: none;
+  margin: var(--space-2) 0 var(--space-3);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--fs-label);
+}
+.trans__gate-items li {
+  display: grid;
+  grid-template-columns: 14px auto;
+  gap: var(--space-2);
+}
+.trans__gate-mark { color: var(--signal-error); font-family: var(--font-mono); }
+.trans__gate-detail {
+  grid-column: 2;
+  color: var(--ink-3);
+  font-size: 11px;
 }
 </style>

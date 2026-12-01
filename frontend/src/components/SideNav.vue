@@ -1,10 +1,14 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import menuConfig from '../config/menuConfig'
+import { useReviewInboxStore } from '../stores/review'
+import { useTeamStore } from '../stores/team'
 
 const route = useRoute()
+const team = useTeamStore()
+const reviewInbox = useReviewInboxStore()
 
 const groups = computed(() => {
   const map = new Map()
@@ -16,6 +20,17 @@ const groups = computed(() => {
 })
 
 const teamId = computed(() => route.params.teamId || 0)
+
+watch(
+  [teamId, () => team.epoch],
+  ([id]) => {
+    if (id) reviewInbox.start(id)
+    else reviewInbox.reset()
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => reviewInbox.stop())
 
 function isActive(item) {
   return item.enabled && route.path.endsWith(`/${item.path}`)
@@ -44,6 +59,13 @@ function isActive(item) {
         >
           <span class="side__mark"></span>
           <span>{{ item.title }}</span>
+          <span
+            v-if="item.key === 'review' && reviewInbox.totalCount"
+            class="side__badge"
+            :title="`${reviewInbox.pendingCount} 张待我评审 / ${reviewInbox.actionCount} 张待我处理`"
+          >
+            {{ reviewInbox.totalCount > 99 ? '99+' : reviewInbox.totalCount }}
+          </span>
         </router-link>
         <div v-else class="side__item is-disabled">
           <span class="side__mark"></span>
@@ -159,6 +181,20 @@ function isActive(item) {
   font-size: 11px;
   font-family: var(--font-mono);
   color: var(--ink-3);
+}
+.side__badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--signal-error);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 600;
+  text-align: center;
 }
 .side__foot {
   margin-top: auto;

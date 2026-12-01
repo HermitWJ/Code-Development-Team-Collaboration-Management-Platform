@@ -36,8 +36,6 @@ async function load() {
   }
   loading.value = true
   try {
-    // 没有 webhook：进页面先触发一次自动同步（服务端 60 秒节流），再读数据
-    await codeApi.autoSync(teamId.value, { project_id: project.currentProjectId }).catch(() => null)
     const [projectRows, data] = await Promise.all([
       codeApi.projects(teamId.value),
       codeApi.storyBranches(teamId.value, { project_id: project.currentProjectId }),
@@ -55,9 +53,31 @@ async function load() {
   }
 }
 
-onMounted(load)
-watch(() => team.epoch, load)
-watch(() => project.epoch, load)
+// 首屏先用本地镜像出数据，远程同步放后台；同步完成后再静默补一次
+async function syncInBackground() {
+  if (!teamId.value || !project.currentProjectId) return
+  try {
+    const result = await codeApi.autoSync(teamId.value, {
+      project_id: project.currentProjectId,
+    })
+    if (result && !result.skipped) await load()
+  } catch {
+    // 后台同步失败不打扰首屏
+  }
+}
+
+onMounted(async () => {
+  await load()
+  syncInBackground()
+})
+watch(() => team.epoch, async () => {
+  await load()
+  syncInBackground()
+})
+watch(() => project.epoch, async () => {
+  await load()
+  syncInBackground()
+})
 
 const filteredStories = computed(() => {
   const text = keyword.value.trim().toLowerCase()
@@ -407,6 +427,7 @@ function retry() {
 .tone-developing { background: var(--status-developing); }
 .tone-pending_test { background: var(--status-pending-test); }
 .tone-pending_accept { background: var(--status-pending-accept); }
+.tone-accepted { background: var(--status-accepted); }
 .tone-released { background: var(--status-released); }
 .tone-branch { background: var(--status-branch); }
 .unbound { margin-top: var(--space-4); font-size: var(--fs-label); }

@@ -69,7 +69,7 @@ const label = computed(() => STATUS_LABELS[props.status] || props.status)
 </script>
 
 <template>
-  <!-- 列表：五段迷你进度条，颜色与当前状态一致 -->
+  <!-- 列表：六段迷你进度条，颜色与当前状态一致 -->
   <div
     v-if="compact"
     class="progress-mini"
@@ -87,7 +87,7 @@ const label = computed(() => STATUS_LABELS[props.status] || props.status)
     <span class="progress-mini__label" :data-tone="tone">{{ label }}</span>
   </div>
 
-  <!-- 详情：五步五色 + 连续连线 + 每步时间 + 完成打勾 -->
+  <!-- 详情：六步六色 + 连续连线 + 每步时间 + 完成打勾 -->
   <div v-else class="progress-flow">
     <div class="progress-flow__steps">
       <div

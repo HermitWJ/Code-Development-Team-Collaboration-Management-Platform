@@ -3,15 +3,19 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { codeApi } from '../../../api/code'
+import { reviewApi } from '../../../api/review'
 import { storyApi } from '../../../api/story'
 import {
   PRIORITY_LABELS,
+  REVIEW_STATUS_LABELS,
+  REVIEW_STATUS_TONES,
   STATUS_GLYPHS,
   STATUS_LABELS,
   STATUS_TONES,
   STORY_TYPES,
   formatTime,
 } from '../../../config/constants'
+import { useReviewInboxStore } from '../../../stores/review'
 import { useStoryStore } from '../../../stores/story'
 import { useTeamStore } from '../../../stores/team'
 import { useToastStore } from '../../../stores/toast'
@@ -27,6 +31,7 @@ const router = useRouter()
 const story = useStoryStore()
 const team = useTeamStore()
 const toast = useToastStore()
+const reviewInbox = useReviewInboxStore()
 
 const detail = computed(() => story.detail)
 const branchSummary = computed(() => detail.value?.branch_summary || null)
@@ -38,6 +43,16 @@ const projects = ref([])
 
 const members = computed(() => team.members.map((row) => row.user))
 const transitions = computed(() => (detail.value?.transitions || []).slice().reverse())
+const reviewGate = computed(() => detail.value?.code_review_gate || null)
+const showReview = computed(
+  () =>
+    detail.value?.status === 'pending_accept' ||
+    Boolean(reviewGate.value?.has_change_sets)
+)
+const canCreateChangeSet = computed(
+  () => Boolean(detail.value?.project && detail.value?.branch_name)
+)
+const reviewBusy = ref(false)
 
 async function loadProjects() {
   if (!props.teamId) return
@@ -150,6 +165,35 @@ function openCommit(row) {
   router.push({
     name: 'code-commit-detail',
     params: { teamId: props.teamId, sha: row.sha },
+  })
+}
+
+async function createChangeSet() {
+  if (!detail.value?.project || !detail.value?.branch_name) {
+    toast.notify('请先绑定项目与开发分支', { tone: 'error' })
+    return
+  }
+  reviewBusy.value = true
+  try {
+    const created = await reviewApi.create(props.teamId, {
+      project_id: detail.value.project.id,
+      branch_name: detail.value.branch_name,
+      story_id: detail.value.id,
+    })
+    toast.notify(`变更集已就绪：${created.files_changed} 个文件待评审`)
+    reviewInbox.refresh(props.teamId)
+    await refreshDetail()
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  } finally {
+    reviewBusy.value = false
+  }
+}
+
+function openReview(row) {
+  router.push({
+    name: 'code-review-detail',
+    params: { teamId: props.teamId, changeSetId: row.id },
   })
 }
 </script>
@@ -357,9 +401,81 @@ function openCommit(row) {
             />
           </section>
 
-          <section class="section">
+          <section v-if="showReview" class="section">
             <div class="section__head">
               <span class="section__num">03</span>
+              <h2 class="section__title">代码评审</h2>
+              <span class="section__rule"></span>
+              <button
+                v-if="canCreateChangeSet"
+                class="btn btn--quiet btn--sm section__edit"
+                :disabled="reviewBusy"
+                @click="createChangeSet"
+              >
+                {{ reviewBusy ? '计算变更中…' : '创建 / 刷新变更集' }}
+              </button>
+            </div>
+
+            <div v-if="!reviewGate" class="field__hint">正在汇总评审状态…</div>
+            <template v-else>
+              <div class="review-gate__summary">
+                <span class="review-gate__verdict" :data-ok="reviewGate.passed">
+                  {{ reviewGate.passed ? '评审门禁已通过' : '评审门禁未通过' }}
+                </span>
+                <span class="u-label">
+                  {{ reviewGate.summary?.total || 0 }} 个变更集 ·
+                  {{ reviewGate.summary?.ready || 0 }} 个就绪
+                  <template v-if="reviewGate.summary?.open_comments">
+                    · {{ reviewGate.summary.open_comments }} 条未解决意见
+                  </template>
+                </span>
+              </div>
+
+              <ul class="review-gate__items">
+                <li
+                  v-for="item in reviewGate.items"
+                  :key="item.key"
+                  :class="{ 'is-skip': item.skipped, 'is-bad': !item.ok && !item.skipped }"
+                >
+                  <span class="review-gate__mark">{{ item.skipped ? '·' : item.ok ? '✓' : '✕' }}</span>
+                  <span class="review-gate__label">{{ item.label }}</span>
+                  <span v-if="item.detail" class="review-gate__detail">{{ item.detail }}</span>
+                </li>
+              </ul>
+
+              <div v-if="reviewGate.change_sets?.length" class="review-list">
+                <button
+                  v-for="row in reviewGate.change_sets"
+                  :key="row.id"
+                  class="review-row"
+                  @click="openReview(row)"
+                >
+                  <span class="u-mono review-row__branch">{{ row.branch_name }}</span>
+                  <span
+                    class="status-chip"
+                    :data-tone="REVIEW_STATUS_TONES[row.status] || 'planning'"
+                  >
+                    {{ REVIEW_STATUS_LABELS[row.status] || row.status }}
+                  </span>
+                  <span class="u-mono review-row__stat">
+                    <span class="add">+{{ row.additions }}</span>/<span class="del">−{{ row.deletions }}</span>
+                    · {{ row.files_changed }} 文件
+                  </span>
+                  <span class="u-label review-row__ready" :data-ok="row.ready">
+                    {{ row.ready ? '就绪' : row.open_comments ? `${row.open_comments} 条未解决` : '待评审' }}
+                  </span>
+                  <span class="review-row__go">进入评审 →</span>
+                </button>
+              </div>
+              <div v-else class="field__hint">
+                还没有变更集。绑定项目与分支后点「创建 / 刷新变更集」，平台会实时算出相对基线的改动。
+              </div>
+            </template>
+          </section>
+
+          <section class="section">
+            <div class="section__head">
+              <span class="section__num">04</span>
               <h2 class="section__title">分支与提交</h2>
               <span class="section__rule"></span>
               <button
@@ -434,7 +550,7 @@ function openCommit(row) {
 
           <section class="section">
             <div class="section__head">
-              <span class="section__num">04</span>
+              <span class="section__num">05</span>
               <h2 class="section__title">流转记录</h2>
               <span class="section__rule"></span>
             </div>
@@ -567,6 +683,63 @@ function openCommit(row) {
 .commit-row__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .commit-row__stats, .commit-row__time { color: var(--ink-3); font-size: 11px; }
 .commit-row__go { color: var(--ink-2); font-size: 11px; white-space: nowrap; }
+.review-gate__summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.review-gate__verdict {
+  padding: 1px 8px;
+  border: 1px solid var(--signal-error);
+  color: var(--signal-error);
+  font-size: 11px;
+}
+.review-gate__verdict[data-ok="true"] {
+  border-color: var(--status-released);
+  color: var(--status-released);
+}
+.review-gate__items {
+  list-style: none;
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.review-gate__items li {
+  display: grid;
+  grid-template-columns: 14px auto 1fr;
+  gap: var(--space-2);
+  font-size: var(--fs-label);
+  color: var(--ink-2);
+}
+.review-gate__items li.is-skip { opacity: 0.5; }
+.review-gate__mark { font-family: var(--font-mono); color: var(--status-released); }
+.review-gate__items li.is-skip .review-gate__mark { color: var(--ink-3); }
+.review-gate__items li.is-bad .review-gate__mark,
+.review-gate__items li.is-bad .review-gate__label { color: var(--signal-error); }
+.review-gate__detail { color: var(--ink-3); font-size: 11px; }
+.review-list { border-top: 1px solid var(--line-base); }
+.review-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) auto minmax(0, 1fr) auto 64px;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-hair);
+  background: transparent;
+  text-align: left;
+  font-size: var(--fs-label);
+}
+.review-row:hover { background: var(--bg-sunken); }
+.review-row__branch { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-row__stat { font-size: 11px; color: var(--ink-3); }
+.review-row__ready { color: var(--ink-3); white-space: nowrap; }
+.review-row__ready[data-ok="true"] { color: var(--status-released); }
+.review-row__go { color: var(--ink-2); font-size: 11px; white-space: nowrap; }
 @media (max-width: 992px) {
   .branch-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .branch-meta { grid-template-columns: 1fr; }
