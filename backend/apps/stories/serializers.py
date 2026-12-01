@@ -33,6 +33,24 @@ RICH_ATTRIBUTES = {
 RICH_PROTOCOLS = ["http", "https", "mailto"]
 
 
+def sanitize_acceptance(value):
+    """验收标准统一成 [{text}]：AI 评审靠它逐条核对，不接受富文本。
+
+    兼容字符串数组与 {text} 对象数组；空白项丢弃，单条截断到 300 字，
+    最多 30 条——超过这个量，人也不会真的逐条验收。
+    """
+    items = []
+    for raw in value or []:
+        text = raw.get("text") if isinstance(raw, dict) else raw
+        text = re.sub(r"<[^>]+>", " ", str(text or ""))
+        text = re.sub(r"\s+", " ", text).strip()
+        if text:
+            items.append({"text": text[:300]})
+        if len(items) >= 30:
+            break
+    return items
+
+
 def sanitize_rich_text(value):
     """说明栏落库前净化：前端 v-html 展示的永远是这份服务端权威结果。"""
     text = re.sub(
@@ -247,6 +265,8 @@ class StoryCreateSerializer(
     description = serializers.CharField(
         required=False, allow_blank=True, default="", trim_whitespace=False
     )
+    # 验收标准：[{text}] 或 ["..."]，落库前统一成 [{text}]
+    acceptance_criteria = serializers.JSONField(required=False, default=list)
     assignee_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     priority = serializers.ChoiceField(choices=PRIORITY_VALUES, default="medium")
     project_id = serializers.IntegerField(
@@ -264,6 +284,9 @@ class StoryCreateSerializer(
     def validate_description(self, value):
         return sanitize_rich_text(value)
 
+    def validate_acceptance_criteria(self, value):
+        return sanitize_acceptance(value)
+
 
 class StoryUpdateSerializer(
     _AssigneeMixin, _TypeMixin, _ProjectBranchMixin, serializers.Serializer
@@ -274,6 +297,7 @@ class StoryUpdateSerializer(
     description = serializers.CharField(
         required=False, allow_blank=True, trim_whitespace=False
     )
+    acceptance_criteria = serializers.JSONField(required=False)
     assignee_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     priority = serializers.ChoiceField(choices=PRIORITY_VALUES, required=False)
     project_id = serializers.IntegerField(
@@ -285,6 +309,9 @@ class StoryUpdateSerializer(
 
     def validate_description(self, value):
         return sanitize_rich_text(value)
+
+    def validate_acceptance_criteria(self, value):
+        return sanitize_acceptance(value)
 
 
 class TransitionCreateSerializer(serializers.Serializer):
@@ -315,6 +342,7 @@ class StorySerializer(serializers.ModelSerializer):
             "type_label",
             "title",
             "description",
+            "acceptance_criteria",
             "status",
             "status_label",
             "priority",

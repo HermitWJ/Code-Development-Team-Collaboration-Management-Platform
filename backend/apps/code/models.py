@@ -232,6 +232,18 @@ class ReviewComment(models.Model):
     SIDE_OLD = "old"
     SIDE_CHOICES = [(SIDE_NEW, "新代码"), (SIDE_OLD, "原代码")]
 
+    # 意见生命周期：只表达"还存不存在"，是否关闭由人决定
+    STATE_NEW = "new"
+    STATE_PERSISTING = "persisting"
+    STATE_FIXED = "fixed"
+    STATE_STALE = "stale"
+    ISSUE_STATE_CHOICES = [
+        (STATE_NEW, "新增"),
+        (STATE_PERSISTING, "仍存在"),
+        (STATE_FIXED, "已修复"),
+        (STATE_STALE, "已过期"),
+    ]
+
     change_set = models.ForeignKey(
         ChangeSet, on_delete=models.CASCADE, related_name="comments"
     )
@@ -266,6 +278,27 @@ class ReviewComment(models.Model):
         related_name="review_comments",
     )
     is_ai = models.BooleanField(default=False)
+    # AI 意见的生命周期与归属：哪一轮提出的、上一条是哪条、由哪个提交引入
+    ai_run = models.ForeignKey(
+        "ai_review.AIReviewRun",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="comments",
+    )
+    issue_state = models.CharField(
+        max_length=16, choices=ISSUE_STATE_CHOICES, default=STATE_NEW
+    )
+    carried_from = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="carried_to",
+    )
+    # AI 的 P0 只有在人确认后才进入验收门禁，避免 AI 事实上拥有否决权
+    confirmed_by_human = models.BooleanField(default=False)
+    commit_sha = models.CharField(max_length=64, blank=True, default="")
     resolved = models.BooleanField(default=False)
     resolved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

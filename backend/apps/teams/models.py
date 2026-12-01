@@ -8,6 +8,8 @@ class Team(models.Model):
     slug = models.CharField(max_length=16, unique=True)
     # 团队绑定的 Git 仓库地址；只存地址，不连 Git、不记录凭证
     git_repo_url = models.CharField(max_length=255, blank=True, default="")
+    # 团队评审规则：一行一条，随 AI 评审 prompt 下发（人工沉淀的必须项/禁止项）
+    review_rules = models.TextField(blank=True, default="")
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,

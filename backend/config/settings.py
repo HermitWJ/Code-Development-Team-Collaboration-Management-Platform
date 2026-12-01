@@ -3,6 +3,32 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+
+def _load_env_file(path):
+    """加载本地 .env（不存在就跳过，缺省无副作用）。
+
+    进程环境变量优先：文件里只补"当前进程还没设置"的键，保证 CI 与生产
+    注入的值不会被本地文件悄悄覆盖。
+    """
+    if not path.exists():
+        return
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError:
+        return
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not key or key in os.environ:
+            continue
+        os.environ[key] = value.strip().strip('"').strip("'")
+
+
+_load_env_file(BASE_DIR / ".env")
+
 # 仅用于本地开发；生产必须由环境变量注入，不要提交真实密钥
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key-do-not-use-in-prod")
 DEBUG = os.environ.get("DJANGO_DEBUG", "true").lower() in ("1", "true", "yes")
@@ -27,6 +53,8 @@ INSTALLED_APPS = [
     "apps.teams",
     "apps.stories",
     "apps.code",
+    "apps.ai_review",
+    "apps.agents",
     "apps.notifications",
 ]
 
@@ -106,3 +134,41 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "apps.common.exceptions.api_exception_handler",
 }
+
+# ---------------------------------------------------------------------------
+# AI 代码评审（AICR）
+# 模型调用是出网行为：密钥只从环境变量读、只走内存，绝不入库；
+# 未配置 AI_API_KEY 时评审任务直接失败并给出提示，不会退化成"假评审"。
+# 烟测可通过 AI_REVIEW_PROVIDER=fixture 走本地确定性桩，不产生网络请求。
+# ---------------------------------------------------------------------------
+AI_REVIEW_ENABLED = os.environ.get("AI_REVIEW_ENABLED", "true").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+AI_REVIEW_PROVIDER = os.environ.get("AI_REVIEW_PROVIDER", "openai").lower()
+# DeepSeek 官方给的 base_url 是 https://api.deepseek.com（兼容 /v1）
+AI_API_BASE = os.environ.get("AI_API_BASE", "https://api.deepseek.com")
+AI_API_KEY = os.environ.get("AI_API_KEY", "")
+AI_MODEL = os.environ.get("AI_MODEL", "deepseek-flash")
+# 同步执行：本地调试与烟测用；生产走 ai_review_worker 轮询队列
+AI_REVIEW_SYNC = os.environ.get("AI_REVIEW_SYNC", "false").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+# head 变化后自动复评：默认关闭（复评要花钱、要时间，由评审人手点）
+# 关闭时仍会实时刷新「评论汇总 + commit 汇总」，并把旧结论标成已过期
+AI_REVIEW_AUTO_REFRESH = os.environ.get(
+    "AI_REVIEW_AUTO_REFRESH", "false"
+).lower() in ("1", "true", "yes")
+AI_REVIEW_MAX_STEPS = int(os.environ.get("AI_REVIEW_MAX_STEPS", "12"))
+AI_REVIEW_TIMEOUT = int(os.environ.get("AI_REVIEW_TIMEOUT", "300"))
+AI_REVIEW_MAX_CONTEXT_KB = int(os.environ.get("AI_REVIEW_MAX_CONTEXT_KB", "60"))
+AI_REVIEW_MAX_DIFF_KB = int(os.environ.get("AI_REVIEW_MAX_DIFF_KB", "40"))
+AI_REVIEW_SHARD_KB = int(os.environ.get("AI_REVIEW_SHARD_KB", "8"))
+AI_REVIEW_MAX_ISSUES = int(os.environ.get("AI_REVIEW_MAX_ISSUES", "8"))
+AI_REVIEW_MAX_FILE_LINES = int(os.environ.get("AI_REVIEW_MAX_FILE_LINES", "200"))
+AI_REVIEW_MAX_FILE_READS = int(os.environ.get("AI_REVIEW_MAX_FILE_READS", "6"))
+AI_REVIEW_PROMPT_VERSION = os.environ.get("AI_REVIEW_PROMPT_VERSION", "v1")
+AI_REVIEW_TEMPERATURE = float(os.environ.get("AI_REVIEW_TEMPERATURE", "0.2"))

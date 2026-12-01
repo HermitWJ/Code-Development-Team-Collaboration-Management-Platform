@@ -20,8 +20,8 @@ from apps.stories.state_machine import resolve_action
 from apps.teams.models import TeamMember
 
 EDITABLE_FIELDS = {
-    "type", "title", "description", "assignee_id", "priority",
-    "project_id", "branch_name", "base_branch",
+    "type", "title", "description", "acceptance_criteria", "assignee_id",
+    "priority", "project_id", "branch_name", "base_branch",
 }
 DOING_STATUSES = {
     Story.STATUS_DEVELOPING,
@@ -46,6 +46,7 @@ def create_story(team, user, data):
         type=data["type"],
         title=data["title"],
         description=data.get("description", ""),
+        acceptance_criteria=data.get("acceptance_criteria") or [],
         status=Story.STATUS_PLANNING,
         priority=data.get("priority", "medium"),
         creator=user,
@@ -134,8 +135,13 @@ def perform_transition(story, user, role, action, version, remark):
             notify_review_needed,
         )
 
-        auto_create_review_for_story(story, user)
+        change_set = auto_create_review_for_story(story, user)
         notify_review_needed(story, user)
+        if change_set is not None:
+            # 进入待验收即触发首评；内部吞异常，失败不影响状态流转
+            from apps.ai_review.service import enqueue_first_review
+
+            enqueue_first_review(change_set)
     notify_status_change(story, user, from_status, to_status)
     return story, from_status, to_status
 
