@@ -296,7 +296,7 @@ function openCommit(row) {
                   class="underline-input u-mono"
                   placeholder="feature/STAR-1024（留空解绑）"
                 />
-                <div class="field__hint">绑定后自动以所选项目 main 分支作为基线</div>
+                <div class="field__hint">绑定后自动以所选项目的基线分支作为对照</div>
               </div>
               <div class="meta-grid">
                 <div>
@@ -372,7 +372,7 @@ function openCommit(row) {
             </div>
 
             <div v-if="!branchSummary || !branchSummary.branch_name" class="field__hint">
-              还没有绑定开发分支。点「编辑」选择项目并填写分支名，绑定后这里会显示相对 main 基线的新增提交。
+              还没有绑定开发分支。点「编辑」选择项目并填写分支名，绑定后这里会显示相对基线的新增提交。
             </div>
             <template v-else>
               <div class="branch-meta">

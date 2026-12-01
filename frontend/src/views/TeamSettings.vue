@@ -295,7 +295,7 @@ async function removeMember(row) {
           <div class="field">
             <label class="field__label">项目与代码仓库</label>
             <div class="field__hint">
-              仓库地址、main 分支与本地仓库路径按项目维护；一个团队可以有多个项目，需求单在项目下绑定开发分支。
+              仓库地址、基线分支与本地仓库路径按项目维护；一个团队可以有多个项目，需求单在项目下绑定开发分支。
             </div>
             <button
               class="btn btn--sm"
