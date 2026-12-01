@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { authApi } from '../api/auth'
 import { ROLE_LABELS } from '../config/constants'
 import { useNotificationStore } from '../stores/notification'
+import { useReviewInboxStore } from '../stores/review'
 import { useTeamStore } from '../stores/team'
 import { useThemeStore } from '../stores/theme'
 import { useUserStore } from '../stores/user'
@@ -34,6 +35,7 @@ async function logout() {
   }
   userStore.signOut()
   useNotificationStore().reset()
+  useReviewInboxStore().reset()
   router.replace({ name: 'login' })
 }
 </script>
