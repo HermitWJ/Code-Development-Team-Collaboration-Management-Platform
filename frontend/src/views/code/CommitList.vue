@@ -31,11 +31,7 @@ const importForm = ref({
   raw: '',
 })
 
-// 视角：先需求单、后分支
-const mode = ref('story')
-const storyRows = ref([])
-const selectedStoryId = ref('')
-
+// 本页只做「分支 → 提交」视角；需求单视角在「分支查看」页
 const branchRows = ref([])
 const graph = ref({
   nodes: [],
@@ -69,12 +65,6 @@ const baseline = computed(() => graph.value.baseline || {})
 const baselineCandidates = computed(() => graph.value.baseline_candidates || [])
 const baseNodes = computed(() => graph.value.base_nodes || [])
 
-const selectedStory = computed(
-  () =>
-    storyRows.value.find((row) => String(row.id) === String(selectedStoryId.value)) ||
-    null
-)
-
 const branches = computed(() => {
   const names = branchRows.value.map((row) => row.name)
   if (names.length) return names
@@ -89,7 +79,7 @@ async function load() {
   if (!teamId.value) return
   loading.value = true
   try {
-    const [data, projectRows, branchData, storyData] = await Promise.all([
+    const [data, projectRows, branchData] = await Promise.all([
       codeApi.commits(teamId.value, {
         ...filters.value,
         project_id: project.currentProjectId || 0,
@@ -98,18 +88,12 @@ async function load() {
       codeApi
         .branches(teamId.value, { project_id: project.currentProjectId || 0 })
         .catch(() => ({ results: [] })),
-      codeApi
-        .storyBranches(teamId.value, { project_id: project.currentProjectId || 0 })
-        .catch(() => ({ stories: [] })),
     ])
     rows.value = data.results || []
     summary.value = data.summary || summary.value
     projects.value = projectRows
     branchRows.value = branchData.results || []
-    storyRows.value = storyData.stories || []
-    if (mode.value === 'story' && selectedStory.value) {
-      filters.value.branch = selectedStory.value.branch_name
-    } else if (!filters.value.branch && branchRows.value.length === 1) {
+    if (!filters.value.branch && branchRows.value.length === 1) {
       filters.value.branch = branchRows.value[0].name
     }
     error.value = ''
@@ -143,37 +127,13 @@ async function loadGraph() {
   }
 }
 
-function switchMode(next) {
-  if (mode.value === next) return
-  mode.value = next
-  if (next === 'story' && selectedStory.value) {
-    filters.value.branch = selectedStory.value.branch_name
-  }
-  loadGraph()
-}
-
-function onStoryChange() {
-  manualBase.value = ''
-  baselineMode.value = 'auto'
-  const story = selectedStory.value
-  if (story) {
-    filters.value.branch = story.branch_name
-    loadGraph()
-  }
-}
-
 function onBaselineChange() {
   loadGraph()
 }
 
 onMounted(async () => {
   if (route.query.branch) {
-    mode.value = 'branch'
     filters.value.branch = route.query.branch
-  }
-  if (route.query.story) {
-    mode.value = 'story'
-    selectedStoryId.value = String(route.query.story)
   }
   await load()
 })
@@ -184,7 +144,6 @@ watch(
   () => route.query.branch,
   (branch) => {
     if (branch) {
-      mode.value = 'branch'
       filters.value.branch = branch
       load()
     }
@@ -286,8 +245,7 @@ async function syncFromLocal() {
         <nav class="u-label page__crumb">协作平台 / 代码工程 / 代码提交</nav>
         <h1 class="display">代码提交</h1>
         <p class="u-muted page__lead">
-          先按需求单看它绑定的开发分支相对基线的提交，再按分支逐条查看；基线默认跟随最新
-          {{ graph.base_branch || 'main' }}，也可手动指定。
+          按分支展示相对基线的提交树；基线默认跟随最新 {{ graph.base_branch || 'main' }}，也可手动指定。
         </p>
       </div>
       <div class="page__head-right">
@@ -335,28 +293,7 @@ async function syncFromLocal() {
     </section>
 
     <div class="filter-row">
-      <div class="mode-switch">
-        <button class="btn btn--sm" :class="{ 'btn--primary': mode === 'story' }" @click="switchMode('story')">
-          按需求单
-        </button>
-        <button class="btn btn--sm" :class="{ 'btn--primary': mode === 'branch' }" @click="switchMode('branch')">
-          按分支
-        </button>
-      </div>
-
-      <select
-        v-if="mode === 'story'"
-        v-model="selectedStoryId"
-        class="underline-select"
-        @change="onStoryChange"
-      >
-        <option value="">选择需求单</option>
-        <option v-for="story in storyRows" :key="story.id" :value="String(story.id)">
-          {{ story.story_no }} · {{ story.title }}（{{ story.branch_name }}）
-        </option>
-      </select>
-
-      <select v-else v-model="filters.branch" class="underline-select" @change="loadGraph">
+      <select v-model="filters.branch" class="underline-select" @change="loadGraph">
         <option value="">选择分支</option>
         <option v-for="branch in branches" :key="branch" :value="branch">{{ branch }}</option>
       </select>
@@ -391,27 +328,13 @@ async function syncFromLocal() {
       </div>
 
       <div v-else-if="!filters.branch" class="state-block">
-        <div class="state-block__title">
-          {{ mode === 'story' ? '请选择一张需求单' : '请选择一条开发分支' }}
-        </div>
+        <div class="state-block__title">请选择一条开发分支</div>
         <div class="state-block__desc">
-          {{ mode === 'story'
-            ? '需求单在创建时绑定开发分支，选中后会显示该分支相对基线的提交。'
-            : '分支列表来自已同步的仓库；在「分支查看」页点「查看提交树」也会直接跳到这里。' }}
+          分支列表来自已同步的仓库；在「分支查看」页点「查看提交树」也会直接跳到这里。
         </div>
       </div>
 
       <template v-else>
-        <div v-if="selectedStory && mode === 'story'" class="story-banner">
-          <span class="u-mono story-banner__no">{{ selectedStory.story_no }}</span>
-          <span class="story-banner__title">{{ selectedStory.title }}</span>
-          <span class="u-label">开发分支 {{ selectedStory.branch_name }}</span>
-          <span class="u-label">
-            待合入 <span class="u-num pending">{{ baseline.pending_count || 0 }}</span>
-            · 已合入 <span class="u-num merged">{{ baseline.merged_count || 0 }}</span>
-          </span>
-        </div>
-
         <div class="baseline-bar">
           <span class="u-label">基线</span>
           <select v-model="baselineMode" class="underline-select baseline-select" @change="onBaselineChange">
@@ -627,24 +550,11 @@ async function syncFromLocal() {
 .filter-row .underline-select { max-width: 300px; }
 .filter-row .search-input { flex: 1 1 200px; width: auto; min-width: 160px; }
 .filter-row .btn,
-.mode-switch .btn,
 .view-switch .btn {
   flex-shrink: 0;
   white-space: nowrap;
 }
-.mode-switch,
-.view-switch { display: flex; gap: var(--space-2); }
-.view-switch { margin-left: auto; }
-.story-banner {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  padding: var(--space-3) 0;
-  border-top: 1px solid var(--line-hair);
-}
-.story-banner__no { color: var(--accent); font-size: 13px; }
-.story-banner__title { font-weight: 600; }
+.view-switch { display: flex; gap: var(--space-2); margin-left: auto; }
 .baseline-bar {
   display: flex;
   align-items: center;
