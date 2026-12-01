@@ -18,10 +18,50 @@ from django.contrib.auth import get_user_model  # noqa: E402
 from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
 from rest_framework.test import APIClient  # noqa: E402
 
+from apps.code.models import ChangeSet, CodeReview  # noqa: E402
 from apps.stories.models import BranchCommit, Project, Story  # noqa: E402
 from apps.teams.models import Team, TeamCounter, TeamMember  # noqa: E402
 
 DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD", "demo12345")
+GATE_SHA = "0" * 40
+
+
+def gate_project(team):
+    """评审门禁夹具项目：不连仓库，只承载变更集记录。"""
+    project, _ = Project.objects.get_or_create(
+        team=team,
+        slug="GATE",
+        defaults={"name": "评审门禁演示项目", "main_branch": "main"},
+    )
+    return project
+
+
+def attach_change_set(story, project, creator, reviewer=None):
+    """给需求单挂一个变更集；传 reviewer 时同时写入通过结论。"""
+    change_set = ChangeSet.objects.create(
+        project=project,
+        story=story,
+        branch_name=story.branch_name or f"feature/gate-{story.id}",
+        base_branch=project.main_branch,
+        head_sha=GATE_SHA,
+        fork_point_sha=GATE_SHA,
+        title=story.title,
+        creator=creator,
+        status=(
+            ChangeSet.STATUS_APPROVED
+            if reviewer is not None
+            else ChangeSet.STATUS_IN_REVIEW
+        ),
+    )
+    if reviewer is not None:
+        CodeReview.objects.create(
+            change_set=change_set,
+            reviewer=reviewer,
+            verdict=CodeReview.VERDICT_APPROVE,
+            summary="烟测夹具：评审通过",
+            head_sha=GATE_SHA,
+        )
+    return change_set
 
 
 def login(username):
@@ -58,7 +98,10 @@ def main():
     team_id = team.id
     Story.objects.filter(team=team, no_seq__gte=1024).delete()
     # 脚本若在中途中断，项目会残留并导致下次运行 slug 冲突；先清干净
-    Project.objects.filter(team=team, slug__in=["SMOKE1", "SMOKE-SYNC"]).delete()
+    Project.objects.filter(
+        team=team, slug__in=["SMOKE1", "SMOKE-SYNC", "GATE"]
+    ).delete()
+    review_project = gate_project(team)
     # 成员归位：脚本中途失败可能改了角色，或把人留在团队里，污染下一次运行
     TeamMember.objects.filter(team=team).exclude(
         user__username__in=["zhangsan", "lisi"]
@@ -72,6 +115,8 @@ def main():
     TeamCounter.objects.filter(team=team).update(last_no=1023)
 
     lisi_id = get_user_model().objects.get(username="lisi").id
+    zhangsan_user = get_user_model().objects.get(username="zhangsan")
+    wangwu_user = get_user_model().objects.get(username="wangwu")
     wangwu_id = get_user_model().objects.get(username="wangwu").id
     zhangsan, lisi, wangwu = login("zhangsan"), login("lisi"), login("wangwu")
     base = f"/api/v1/teams/{team_id}/stories/"
@@ -161,8 +206,13 @@ def main():
     version = response.data["version"]
     checks.append("待测试 → 待验收 直接流转")
 
-    response = move(lisi, base, story_id, "release", version)
+    response = move(lisi, base, story_id, "accept", version)
     assert response.status_code == 403 and response.data["code"] == "ROLE_NOT_ALLOWED"
+    # 未关联变更集时，即使是负责人也不能验收通过
+    response = move(zhangsan, base, story_id, "accept", version)
+    assert response.status_code == 409 and response.data["code"] == "CODE_REVIEW_GATE", response.data
+    checks.append("未评审 / 无变更集不能验收")
+
     response = move(zhangsan, base, story_id, "accept_reject", version)
     assert response.status_code == 400 and response.data["code"] == "INVALID_PARAM"
     response = move(
@@ -170,15 +220,24 @@ def main():
     )
     assert response.status_code == 201 and response.data["to_status"] == "developing", response.data
     version = response.data["version"]
-    checks.append("验收发布限权限 / 验收打回必须写明理由")
+    checks.append("验收仅评审角色可执行 / 验收打回必须写明理由")
 
     for action in ("submit_test", "submit_accept"):
         response = move(zhangsan, base, story_id, action, version)
         assert response.status_code == 201, (action, response.status_code, response.data)
         version = response.data["version"]
+    attach_change_set(
+        Story.objects.get(id=story_id),
+        review_project,
+        zhangsan_user,
+        reviewer=zhangsan_user,
+    )
+    response = move(zhangsan, base, story_id, "accept", version)
+    assert response.status_code == 201 and response.data["to_status"] == "accepted", response.data
+    version = response.data["version"]
     response = move(zhangsan, base, story_id, "release", version)
     assert response.status_code == 201 and response.data["to_status"] == "released", response.data
-    checks.append("验收通过 → 已发布")
+    checks.append("评审通过后验收通过 → 发布")
 
     third = create(zhangsan, base, "暂停演示单")
     third_id, third_version = third["id"], third["version"]
@@ -241,18 +300,35 @@ def main():
         user_id=wangwu_id,
         defaults={"role": TeamMember.ROLE_ACCEPTOR},
     )
-    fourth = create(zhangsan, base, "验收负责人演示单", assignee_id=lisi_id)
+    fourth = create(zhangsan, base, "验收负责人可发布演示单", assignee_id=lisi_id)
     fourth_id, fourth_version = fourth["id"], fourth["version"]
     for action in ("start", "submit_test", "submit_accept"):
         response = move(zhangsan, base, fourth_id, action, fourth_version)
         assert response.status_code == 201, (action, response.status_code, response.data)
         fourth_version = response.data["version"]
-    # 验收负责人不是团队负责人，不能发布
+    fourth_set = attach_change_set(
+        Story.objects.get(id=fourth_id), review_project, zhangsan_user
+    )
+    # 普通成员不能下评审结论
+    response = lisi.post(
+        f"/api/v1/teams/{team_id}/code/change-sets/{fourth_set.id}/reviews/",
+        {"verdict": "approve"},
+        format="json",
+    )
+    assert response.status_code == 403 and response.data["code"] == "REVIEWER_ROLE_REQUIRED", response.data
+    # 验收负责人可以评审并发布
+    response = wangwu.post(
+        f"/api/v1/teams/{team_id}/code/change-sets/{fourth_set.id}/reviews/",
+        {"verdict": "approve", "summary": "验收负责人评审通过"},
+        format="json",
+    )
+    assert response.status_code == 201 and response.data["status"] == "approved", response.data
+    response = move(wangwu, base, fourth_id, "accept", fourth_version)
+    assert response.status_code == 201 and response.data["to_status"] == "accepted", response.data
+    fourth_version = response.data["version"]
     response = move(wangwu, base, fourth_id, "release", fourth_version)
-    assert response.status_code == 403 and response.data["code"] == "ROLE_NOT_ALLOWED"
-    # 团队负责人可以发布
-    response = move(zhangsan, base, fourth_id, "release", fourth_version)
     assert response.status_code == 201 and response.data["to_status"] == "released", response.data
+    checks.append("评审角色限制 / 验收负责人可评审、验收并发布")
 
     # 需求单负责人可以推进自己负责的单子
     sixth = create(zhangsan, base, "负责人自主推进演示单", assignee_id=lisi_id)
@@ -262,8 +338,8 @@ def main():
         sixth["version"] = response.data["version"]
     checks.append("需求单负责人可推进自己负责的单子")
 
-    # 管理员也不行：验收只认团队负责人
-    fifth = create(zhangsan, base, "管理员不能发布演示单", assignee_id=lisi_id)
+    # 管理员也可以评审并发布
+    fifth = create(zhangsan, base, "管理员可发布演示单", assignee_id=lisi_id)
     TeamMember.objects.filter(team=team, user_id=wangwu_id).update(
         role=TeamMember.ROLE_ADMIN
     )
@@ -271,14 +347,26 @@ def main():
         response = move(wangwu, base, fifth["id"], action, fifth["version"])
         assert response.status_code == 201, (action, response.status_code, response.data)
         fifth["version"] = response.data["version"]
+    fifth_set = attach_change_set(
+        Story.objects.get(id=fifth["id"]), review_project, zhangsan_user
+    )
+    response = wangwu.post(
+        f"/api/v1/teams/{team_id}/code/change-sets/{fifth_set.id}/reviews/",
+        {"verdict": "approve", "summary": "管理员评审通过"},
+        format="json",
+    )
+    assert response.status_code == 201 and response.data["status"] == "approved", response.data
+    response = move(wangwu, base, fifth["id"], "accept", fifth["version"])
+    assert response.status_code == 201 and response.data["to_status"] == "accepted", response.data
+    fifth["version"] = response.data["version"]
     response = move(wangwu, base, fifth["id"], "release", fifth["version"])
-    assert response.status_code == 403 and response.data["code"] == "ROLE_NOT_ALLOWED"
+    assert response.status_code == 201 and response.data["to_status"] == "released", response.data
 
     # 管理员能推进，但单子还没负责人时要先指定负责人
     response = move(wangwu, base, second_id, "start", second_version)
     assert response.status_code == 409 and response.data["code"] == "TRANSITION_NOT_ALLOWED"
     TeamMember.objects.filter(team=team, user_id=wangwu_id).delete()
-    checks.append("验收只认团队负责人 / 管理员不能发布 / 非负责人不能越权")
+    checks.append("验收由负责人 / 管理员 / 验收负责人执行，普通成员不能越权")
 
     response = zhangsan.patch(
         f"/api/v1/teams/{team_id}/members/{lisi_id}/",
@@ -607,6 +695,7 @@ def main():
 
     response = zhangsan.delete(code + f"projects/{sync_project_id}/")
     assert response.status_code == 204, (response.status_code, response.data)
+    Project.objects.filter(team=team, slug="GATE").delete()
 
     print(f"演示库已重置并跑通 {len(checks)} 组检查：")
     for index, name in enumerate(checks, 1):
