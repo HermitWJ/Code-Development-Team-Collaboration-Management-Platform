@@ -12,7 +12,7 @@ export default [
 
   { key: 'branch', title: '需求单分支', path: 'code/branches', group: '代码工程', enabled: true },
   { key: 'commit', title: '代码提交', path: 'code/commits', group: '代码工程', enabled: true },
-  { key: 'review', title: '代码评审', path: 'reviews', group: '代码工程', enabled: false },
+  { key: 'review', title: '代码评审', path: 'reviews', group: '代码工程', enabled: true },
 
   { key: 'pipeline', title: '流水线', path: 'pipelines', group: '交付部署', enabled: false },
   { key: 'deploy', title: '部署记录', path: 'deployments', group: '交付部署', enabled: false },
