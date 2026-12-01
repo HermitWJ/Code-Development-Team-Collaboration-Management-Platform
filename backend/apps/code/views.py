@@ -193,6 +193,21 @@ class CodeGraphView(TeamContextMixin, APIView):
                     1 for row in rows if merged_map.get(row["sha"])
                 ),
             }
+            # 右树与左树同源：都取同一个镜像里的最新基线提交，避免两边对不上
+            base_rows = git_ops.recent_commits(repo, base_branch, limit=50)
+            base_nodes = [
+                {
+                    "sha": item["sha"],
+                    "short_sha": item["sha"][:8],
+                    "parents": item["parents"],
+                    "title": item["title"],
+                    "author": item["author"],
+                    "committed_at": item["committed_at"],
+                    "refs": [base_branch],
+                }
+                for item in base_rows
+            ]
+            base_head = git_ops.rev_parse(repo, base_branch)
         else:
             # 镜像不可用：回退到库里上次同步的快照
             rows = list(
@@ -233,6 +248,8 @@ class CodeGraphView(TeamContextMixin, APIView):
                 "merged_count": 0,
             }
             candidates = []
+            base_nodes = []
+            base_head = ""
 
         return Response(
             {
@@ -240,6 +257,8 @@ class CodeGraphView(TeamContextMixin, APIView):
                 "base_branch": base_branch,
                 "baseline": baseline,
                 "baseline_candidates": candidates,
+                "base_nodes": base_nodes,
+                "base_head": base_head,
                 "fork_point": baseline["sha"],
                 "head": head,
                 "status": (
