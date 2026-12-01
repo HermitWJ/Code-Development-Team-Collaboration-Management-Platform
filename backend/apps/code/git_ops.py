@@ -10,6 +10,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from django.conf import settings
@@ -20,6 +22,11 @@ GIT_TIMEOUT = 60
 CLONE_TIMEOUT = 600
 # 读接口里顺手做一次增量拉取的超时：拉不动就用本地镜像，不拖慢页面
 READ_FETCH_TIMEOUT = 15
+# 后台拉取冷却：同一镜像 60 秒内只拉一次，避免每次翻页都等网络
+READ_FETCH_INTERVAL = 60
+_FETCH_LOCK = threading.Lock()
+_FETCHING = set()
+_LAST_FETCH = {}
 BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9._/\-]+$")
 SHORTSTAT_FILES = re.compile(r"(\d+)\s+files? changed")
 SHORTSTAT_INSERT = re.compile(r"(\d+)\s+insertions?\(")
@@ -235,6 +242,57 @@ def commit_patch(repo, sha, path):
     return text
 
 
+def range_files(repo, base_sha, head_sha):
+    """两个提交之间的变更文件与增删行（评审变更集的统计口径）。
+
+    关闭重命名识别：重命名会拆成「删除旧路径 + 新增新路径」，评审意见才能
+    稳定挂在具体文件路径上。
+    """
+    git = git_binary()
+    result = _run(
+        [
+            git, "-C", str(repo), "diff", "--numstat", "--no-renames",
+            base_sha, head_sha,
+        ],
+        timeout=GIT_TIMEOUT,
+    )
+    if result.returncode != 0:
+        raise ApiError(400, "GIT_DIFF_FAILED", "读取变更文件失败，请确认基线仍然存在")
+    files = []
+    for line in result.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        added, deleted, path = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        files.append(
+            {
+                "path": path,
+                "additions": 0 if added == "-" else int(added or 0),
+                "deletions": 0 if deleted == "-" else int(deleted or 0),
+                "binary": added == "-",
+            }
+        )
+    return files
+
+
+def range_patch(repo, base_sha, head_sha, path):
+    """变更集里单个文件的 diff 原文；实时取，不落库，过长截断。"""
+    git = git_binary()
+    result = _run(
+        [
+            git, "-C", str(repo), "diff", "--unified=3", "--no-color",
+            "--no-renames", base_sha, head_sha, "--", path,
+        ],
+        timeout=GIT_TIMEOUT,
+    )
+    if result.returncode != 0:
+        return ""
+    text = result.stdout
+    if len(text.encode("utf-8")) > MAX_FILE_PATCH_BYTES:
+        text = text[:MAX_FILE_PATCH_BYTES] + "\n… 内容过长，已截断"
+    return text
+
+
 def local_branches(repo):
     """镜像里各分支当前的 head，用于定时校准。"""
     git = git_binary()
@@ -257,27 +315,63 @@ def run_git(args, timeout=GIT_TIMEOUT):
     return _run(args, timeout=timeout)
 
 
-def mirror_if_ready(project):
-    """读接口用的镜像入口：有镜像先增量拉一次，拉不动就用手上的版本。
+def _kick_remote_update(path):
+    """后台拉一次远程；读接口不等待，页面先用本地镜像。"""
+    key = str(path)
+    with _FETCH_LOCK:
+        if key in _FETCHING:
+            return
+        _FETCHING.add(key)
 
-    提交树与需求单视角都强调「基线实时」：主线上刚合并完，页面就该按新基线裁剪。
-    所以这里会尝试一次 `remote update`（增量、失败即忽略），而不是等定时校准。
-    镜像还不存在时才走克隆；克隆失败返回 None，调用方回退到库里的快照。
-    """
-    path = mirror_path(project)
-    if (path / "HEAD").exists():
-        git = git_binary()
+    def worker():
         try:
+            git = git_binary()
             _run(
-                [git, "-C", str(path), "remote", "update", "--prune"],
+                [git, "-C", key, "remote", "update", "--prune"],
                 timeout=READ_FETCH_TIMEOUT,
             )
-        except ApiError:
-            # 离线或网络慢：用现有镜像继续，不阻塞页面
+        except (ApiError, OSError):
             pass
+        finally:
+            with _FETCH_LOCK:
+                _FETCHING.discard(key)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def mirror_if_ready(project, block=False):
+    """读接口用的镜像入口：默认立即返回本地镜像，远程拉取放后台。
+
+    - block=False（默认）：有本地镜像就直接用，最多每 60 秒在后台拉一次远程；
+      页面不被网络阻塞，先用现有提交树出数据。
+    - block=True：显式创建/刷新变更集时使用，等远程同步完再算 diff。
+    - 镜像不存在时才同步克隆；克隆失败返回 None，调用方回退到库里快照。
+    """
+    path = mirror_path(project)
+    key = str(path)
+    if (path / "HEAD").exists():
+        if block:
+            try:
+                git = git_binary()
+                _run(
+                    [git, "-C", key, "remote", "update", "--prune"],
+                    timeout=READ_FETCH_TIMEOUT,
+                )
+            except (ApiError, OSError):
+                pass
+            _LAST_FETCH[key] = time.time()
+            return path
+        now = time.time()
+        last = _LAST_FETCH.get(key, 0)
+        if now - last < READ_FETCH_INTERVAL:
+            return path
+        _LAST_FETCH[key] = now
+        _kick_remote_update(path)
         return path
     try:
-        return ensure_mirror(project)
+        repo = ensure_mirror(project)
+        _LAST_FETCH[key] = time.time()
+        return repo
     except ApiError:
         return None
 
@@ -347,6 +441,34 @@ def cherry_status(repo, upstream, head):
         sign, sha = line[0], line[2:].strip()
         status[sha] = sign == "-"
     return status
+
+
+def merge_progress(repo, base_branch, head_sha, fork_point_sha=""):
+    """返回 (已合入提交数, 未合入提交数, 是否全部合入)。
+
+    先看 head 是否已是基线的祖先（普通 merge / fast-forward），再按 patch-id
+    识别 rebase / squash 后的等价提交。head 等于迁出点视为没有待合入内容。
+    """
+    if not head_sha:
+        return 0, 0, False
+    if fork_point_sha and head_sha == fork_point_sha:
+        return 0, 0, True
+    git = git_binary()
+    result = _run(
+        [
+            git, "-C", str(repo), "merge-base", "--is-ancestor",
+            head_sha, base_branch,
+        ],
+        timeout=GIT_TIMEOUT,
+    )
+    if result.returncode == 0:
+        return 1, 0, True
+    status = cherry_status(repo, base_branch, head_sha)
+    merged = sum(1 for value in status.values() if value)
+    pending = sum(1 for value in status.values() if not value)
+    if not status:
+        return 0, 0, False
+    return merged, pending, pending == 0
 
 
 def recent_commits(repo, ref, limit=50):
