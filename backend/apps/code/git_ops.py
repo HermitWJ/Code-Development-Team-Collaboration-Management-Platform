@@ -18,6 +18,8 @@ from apps.common.exceptions import ApiError
 
 GIT_TIMEOUT = 60
 CLONE_TIMEOUT = 600
+# 读接口里顺手做一次增量拉取的超时：拉不动就用本地镜像，不拖慢页面
+READ_FETCH_TIMEOUT = 15
 BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9._/\-]+$")
 SHORTSTAT_FILES = re.compile(r"(\d+)\s+files? changed")
 SHORTSTAT_INSERT = re.compile(r"(\d+)\s+insertions?\(")
@@ -253,6 +255,98 @@ def local_branches(repo):
 def run_git(args, timeout=GIT_TIMEOUT):
     """对外的 git 执行入口（临时克隆等场景用）。"""
     return _run(args, timeout=timeout)
+
+
+def mirror_if_ready(project):
+    """读接口用的镜像入口：有镜像先增量拉一次，拉不动就用手上的版本。
+
+    提交树与需求单视角都强调「基线实时」：主线上刚合并完，页面就该按新基线裁剪。
+    所以这里会尝试一次 `remote update`（增量、失败即忽略），而不是等定时校准。
+    镜像还不存在时才走克隆；克隆失败返回 None，调用方回退到库里的快照。
+    """
+    path = mirror_path(project)
+    if (path / "HEAD").exists():
+        git = git_binary()
+        try:
+            _run(
+                [git, "-C", str(path), "remote", "update", "--prune"],
+                timeout=READ_FETCH_TIMEOUT,
+            )
+        except ApiError:
+            # 离线或网络慢：用现有镜像继续，不阻塞页面
+            pass
+        return path
+    try:
+        return ensure_mirror(project)
+    except ApiError:
+        return None
+
+
+def rev_parse(repo, ref):
+    """解析 ref 对应的提交 sha；解析不到返回空串。"""
+    git = git_binary()
+    result = _run(
+        [git, "-C", str(repo), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        timeout=GIT_TIMEOUT,
+    )
+    if result.returncode != 0:
+        return ""
+    return result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
+
+
+def commit_exists(repo, sha):
+    """校验一个 sha 是否是该仓库里的提交（手动指定基线时用）。"""
+    if not sha or not re.fullmatch(r"[0-9a-fA-F]{7,64}", sha):
+        return False
+    return bool(rev_parse(repo, sha))
+
+
+def count_commits(repo, spec):
+    """某个范围（如 base..branch）的提交条数。"""
+    git = git_binary()
+    result = _run(
+        [git, "-C", str(repo), "rev-list", "--count", spec], timeout=GIT_TIMEOUT
+    )
+    if result.returncode != 0:
+        return 0
+    try:
+        return int(result.stdout.strip() or 0)
+    except ValueError:
+        return 0
+
+
+def list_shas(repo, spec):
+    """某个范围内的全部提交 sha（只要有拓扑，不取作者时间等明细）。"""
+    git = git_binary()
+    result = _run(
+        [git, "-C", str(repo), "rev-list", spec], timeout=GIT_TIMEOUT
+    )
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def cherry_status(repo, upstream, head):
+    """按 patch 等价性判断 head 上哪些提交已经合进 upstream。
+
+    rebase / squash 合并后 SHA 会变，`merge-base..branch` 仍会把这些提交算成
+    「领先」；`git cherry` 按 patch-id 对比，`-` 表示上游已有等价改动。
+    返回 {sha: True(已合入)}，查不到的按未合入处理。
+    """
+    git = git_binary()
+    result = _run(
+        [git, "-C", str(repo), "cherry", upstream, head], timeout=GIT_TIMEOUT
+    )
+    if result.returncode != 0:
+        return {}
+    status = {}
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if len(line) < 42:
+            continue
+        sign, sha = line[0], line[2:].strip()
+        status[sha] = sign == "-"
+    return status
 
 
 def recent_commits(repo, ref, limit=50):
