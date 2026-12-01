@@ -27,7 +27,7 @@ from apps.code.sync_service import enqueue_branch_sync, sync_branch
 from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
 from apps.common.permissions import IsTeamMember
-from apps.stories.models import BranchCommit, Project
+from apps.stories.models import BranchCommit, Project, Story
 from apps.teams.models import TeamMember
 from apps.teams.serializers import validate_repo_url
 
@@ -89,7 +89,13 @@ class CodeBranchListView(TeamContextMixin, APIView):
 
 
 class CodeGraphView(TeamContextMixin, APIView):
-    """分支提交树：返回节点与父提交关系，前端据此画树。"""
+    """分支提交树：以镜像仓库的实时拓扑为准，默认为「分支 vs 基线」的实时迁出点。
+
+    - 默认基线：git merge-base(基线分支, 开发分支)，主线上午合并了新改动时，
+      这里会立刻按新基线裁剪，不再基于上次同步落库的旧迁出点；
+    - 手动基线：传 base_sha 指定某个提交作为基线，用于「只看某次合并之后」的场景；
+    - 镜像不可用时回退到库里的快照，并在响应里标 source=store。
+    """
 
     permission_classes = [IsAuthenticated, IsTeamMember]
 
@@ -97,17 +103,104 @@ class CodeGraphView(TeamContextMixin, APIView):
         team, _ = self.get_team_context(request)
         project = get_project(team, request.query_params.get("project_id"))
         branch = (request.query_params.get("branch") or "").strip()
-        base = (request.query_params.get("base") or project.main_branch or "main").strip()
+        base_branch = (
+            request.query_params.get("base") or project.main_branch or "main"
+        ).strip()
+        manual_base = (request.query_params.get("base_sha") or "").strip()
         if not branch:
             raise ApiError(400, "INVALID_PARAM", "请指定分支")
-        rows = list(
-            BranchCommit.objects.filter(project=project, branch_name=branch)
-            .select_related("story")
-            .order_by("committed_at", "id")
-        )
-        nodes = []
-        for row in rows[:GRAPH_NODE_LIMIT]:
-            nodes.append(
+
+        branch_row = CodeBranch.objects.filter(project=project, name=branch).first()
+        stored_fork = branch_row.fork_point_sha if branch_row else ""
+
+        repo = git_ops.mirror_if_ready(project)
+        # 分支不在镜像里（历史演示分支等）时按无仓库处理，回退到库里的快照
+        if repo is not None and not git_ops.rev_parse(repo, branch):
+            repo = None
+        if repo is not None:
+            live_fork = git_ops.merge_base(repo, base_branch, branch) or stored_fork
+            source = "live"
+            baseline_sha = live_fork
+            if manual_base:
+                if not git_ops.commit_exists(repo, manual_base):
+                    raise ApiError(400, "INVALID_PARAM", "指定的基线提交不存在")
+                baseline_sha = git_ops.rev_parse(repo, manual_base)
+                source = "manual"
+
+            rows = (
+                git_ops.branch_commits(repo, baseline_sha, branch)
+                if baseline_sha
+                else []
+            )
+            # rebase/squash 合并后 SHA 会变，用 patch 等价性识别「已合入基线」的提交
+            merged_map = (
+                git_ops.cherry_status(repo, base_branch, branch)
+                if rows
+                else {}
+            )
+            head = git_ops.rev_parse(repo, branch) or (
+                rows[-1]["sha"] if rows else ""
+            )
+            candidates = [
+                {
+                    "sha": row["sha"],
+                    "short_sha": row["sha"][:8],
+                    "title": row["title"],
+                    "committed_at": row["committed_at"],
+                }
+                for row in git_ops.recent_commits(repo, base_branch, limit=30)
+            ]
+            stats = {
+                row.sha: row
+                for row in BranchCommit.objects.filter(
+                    project=project,
+                    branch_name=branch,
+                    sha__in=[item["sha"] for item in rows],
+                ).select_related("story")
+            }
+            nodes = []
+            for row in rows[:GRAPH_NODE_LIMIT]:
+                meta = stats.get(row["sha"])
+                nodes.append(
+                    {
+                        "sha": row["sha"],
+                        "short_sha": row["sha"][:8],
+                        "parents": row["parents"],
+                        "title": row["title"],
+                        "author": row["author"],
+                        "committed_at": row["committed_at"],
+                        "additions": meta.additions if meta else 0,
+                        "deletions": meta.deletions if meta else 0,
+                        "files_changed": meta.files_changed if meta else 0,
+                        "story_no": meta.story.story_no if meta and meta.story_id else "",
+                        "story_id": meta.story_id if meta else 0,
+                        "synced": meta is not None,
+                        "merged": bool(merged_map.get(row["sha"])),
+                        "refs": [branch],
+                    }
+                )
+            baseline = {
+                "sha": baseline_sha,
+                "short_sha": baseline_sha[:8] if baseline_sha else "",
+                "source": source,
+                "live_fork_point": live_fork,
+                "stored_fork_point": stored_fork,
+                "outdated": bool(stored_fork and live_fork and stored_fork != live_fork),
+                "pending_count": sum(
+                    1 for row in rows if not merged_map.get(row["sha"])
+                ),
+                "merged_count": sum(
+                    1 for row in rows if merged_map.get(row["sha"])
+                ),
+            }
+        else:
+            # 镜像不可用：回退到库里上次同步的快照
+            rows = list(
+                BranchCommit.objects.filter(project=project, branch_name=branch)
+                .select_related("story")
+                .order_by("committed_at", "id")
+            )
+            nodes = [
                 {
                     "sha": row.sha,
                     "short_sha": row.sha[:8],
@@ -122,18 +215,36 @@ class CodeGraphView(TeamContextMixin, APIView):
                     "files_changed": row.files_changed,
                     "story_no": row.story.story_no if row.story_id else "",
                     "story_id": row.story_id or 0,
+                    "synced": True,
+                    "merged": False,
                     "refs": [branch],
                 }
-            )
-        branch_row = CodeBranch.objects.filter(project=project, name=branch).first()
+                for row in rows[:GRAPH_NODE_LIMIT]
+            ]
+            head = rows[-1].sha if rows else ""
+            baseline = {
+                "sha": stored_fork,
+                "short_sha": stored_fork[:8] if stored_fork else "",
+                "source": "store",
+                "live_fork_point": "",
+                "stored_fork_point": stored_fork,
+                "outdated": False,
+                "pending_count": len(rows),
+                "merged_count": 0,
+            }
+            candidates = []
+
         return Response(
             {
                 "branch": branch,
-                "base_branch": base,
-                "fork_point": branch_row.fork_point_sha if branch_row else "",
-                "head": branch_row.head_sha if branch_row else "",
+                "base_branch": base_branch,
+                "baseline": baseline,
+                "baseline_candidates": candidates,
+                "fork_point": baseline["sha"],
+                "head": head,
                 "status": (
-                    branch_row.last_sync_status if branch_row
+                    branch_row.last_sync_status
+                    if branch_row
                     else CodeBranch.STATUS_PENDING
                 ),
                 "synced_at": (
@@ -143,6 +254,151 @@ class CodeGraphView(TeamContextMixin, APIView):
                 ),
                 "nodes": nodes,
                 "truncated": len(rows) > GRAPH_NODE_LIMIT,
+            }
+        )
+
+
+class CodeStoryBranchView(TeamContextMixin, APIView):
+    """需求单视角：每张需求单对应的开发分支、领先基线的实时提交数。
+
+    先按「分支 vs 基线」算一次实时迁出点与提交集，再把提交按归属需求单聚合；
+    基线实时计算，主线上新合并后这里立刻反映，不依赖上次同步落库的旧迁出点。
+    """
+
+    permission_classes = [IsAuthenticated, IsTeamMember]
+
+    def get(self, request, team_id):
+        team, _ = self.get_team_context(request)
+        project = get_project(team, request.query_params.get("project_id"))
+        base_branch = project.main_branch or "main"
+        stories = list(
+            Story.objects.filter(team=team, project=project, is_deleted=False)
+        )
+        bound = [story for story in stories if story.branch_name]
+        branch_names = sorted({story.branch_name for story in bound})
+
+        repo = git_ops.mirror_if_ready(project)
+        branch_info = {}
+        for name in branch_names:
+            stored = CodeBranch.objects.filter(project=project, name=name).first()
+            stored_fork = stored.fork_point_sha if stored else ""
+            branch_ready = repo is not None and bool(git_ops.rev_parse(repo, name))
+            if branch_ready:
+                live_fork = git_ops.merge_base(repo, base_branch, name) or stored_fork
+                shas = set(
+                    git_ops.list_shas(repo, f"{live_fork}..{name}")
+                    if live_fork
+                    else []
+                )
+                # patch 等价性：已合入 main 的提交（rebase 后 SHA 变了也算）不计入「待合入」
+                merged_map = (
+                    git_ops.cherry_status(repo, base_branch, name)
+                    if shas
+                    else {}
+                )
+                pending_shas = {sha for sha in shas if not merged_map.get(sha)}
+                ahead = len(pending_shas)
+                merged_count = len(shas) - ahead
+                head = git_ops.rev_parse(repo, name) or (
+                    stored.head_sha if stored else ""
+                )
+                source = "live"
+            else:
+                live_fork = stored_fork
+                ahead = stored.commit_count if stored else 0
+                merged_count = 0
+                head = stored.head_sha if stored else ""
+                pending_shas = {
+                    row.sha
+                    for row in BranchCommit.objects.filter(
+                        project=project, branch_name=name
+                    )
+                }
+                source = "store"
+            branch_info[name] = {
+                "name": name,
+                "base_branch": base_branch,
+                "ahead_count": ahead,
+                "merged_count": merged_count,
+                "fork_point": live_fork,
+                "fork_short_sha": live_fork[:8] if live_fork else "",
+                "head_sha": head,
+                "head_short_sha": head[:8] if head else "",
+                "pending_shas": pending_shas,
+                "source": source,
+                "outdated": bool(
+                    stored_fork and live_fork and stored_fork != live_fork
+                ),
+                "last_synced_at": (
+                    stored.last_synced_at.isoformat()
+                    if stored and stored.last_synced_at
+                    else ""
+                ),
+                "status": stored.last_sync_status if stored else "pending",
+            }
+
+        story_rows = []
+        for story in bound:
+            info = branch_info.get(story.branch_name, {})
+            pending_shas = info.get("pending_shas") or set()
+            is_live = info.get("source") == "live"
+            if is_live:
+                commit_count = BranchCommit.objects.filter(
+                    project=project,
+                    branch_name=story.branch_name,
+                    story=story,
+                    sha__in=pending_shas,
+                ).count()
+                total_commit_count = BranchCommit.objects.filter(
+                    project=project,
+                    branch_name=story.branch_name,
+                    story=story,
+                ).count()
+            else:
+                commit_count = BranchCommit.objects.filter(
+                    project=project,
+                    branch_name=story.branch_name,
+                    story=story,
+                ).count()
+                total_commit_count = commit_count
+            story_rows.append(
+                {
+                    "id": story.id,
+                    "story_no": story.story_no,
+                    "title": story.title,
+                    "status": story.status,
+                    "type": story.type,
+                    "branch_name": story.branch_name,
+                    "base_branch": story.base_branch or base_branch,
+                    "ahead_count": info.get("ahead_count", 0),
+                    "merged_count": info.get("merged_count", 0),
+                    "commit_count": commit_count,
+                    "total_commit_count": total_commit_count,
+                    "fork_short_sha": info.get("fork_short_sha", ""),
+                    "outdated": info.get("outdated", False),
+                    "source": info.get("source", "store"),
+                }
+            )
+
+        branches = [
+            {key: value for key, value in info.items() if key != "pending_shas"}
+            for info in branch_info.values()
+        ]
+        return Response(
+            {
+                "base_branch": base_branch,
+                "branches": branches,
+                "stories": story_rows,
+                "unbound_stories": [
+                    {
+                        "id": story.id,
+                        "story_no": story.story_no,
+                        "title": story.title,
+                        "status": story.status,
+                    }
+                    for story in stories
+                    if not story.branch_name
+                ],
             }
         )
 
