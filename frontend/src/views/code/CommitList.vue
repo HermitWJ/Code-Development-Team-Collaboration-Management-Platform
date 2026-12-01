@@ -31,7 +31,11 @@ const importForm = ref({
   raw: '',
 })
 
-// 树图状态：分支实体（迁出点 / head / 同步结果）来自 /code/branches/
+// 视角：先需求单、后分支
+const mode = ref('story')
+const storyRows = ref([])
+const selectedStoryId = ref('')
+
 const branchRows = ref([])
 const graph = ref({
   nodes: [],
@@ -40,26 +44,35 @@ const graph = ref({
   status: 'pending',
   synced_at: '',
   truncated: false,
-  baseline: { sha: '', short_sha: '', source: 'live', outdated: false, pending_count: 0, merged_count: 0 },
+  base_branch: '',
+  base_nodes: [],
+  base_head: '',
+  baseline: {
+    sha: '',
+    short_sha: '',
+    source: 'live',
+    outdated: false,
+    pending_count: 0,
+    merged_count: 0,
+  },
   baseline_candidates: [],
 })
 const graphLoading = ref(false)
 const view = ref('graph')
 const selectedSha = ref('')
 
-// 基线：默认跟随实时 merge-base；也可手动指定 main 上的某个提交
+// 基线：默认跟随实时 merge-base；也可手动指定基线分支上的某个提交
 const baselineMode = ref('auto')
 const manualBase = ref('')
 
 const baseline = computed(() => graph.value.baseline || {})
 const baselineCandidates = computed(() => graph.value.baseline_candidates || [])
+const baseNodes = computed(() => graph.value.base_nodes || [])
 
-// 右侧基线树：从镜像仓库预览 main 最新提交（与左侧开发分支树颜色区分）
-const mainNodes = ref([])
-const mainLoading = ref(false)
-const mainError = ref('')
-const mainHead = computed(() =>
-  mainNodes.value.length ? mainNodes.value[mainNodes.value.length - 1].sha : ''
+const selectedStory = computed(
+  () =>
+    storyRows.value.find((row) => String(row.id) === String(selectedStoryId.value)) ||
+    null
 )
 
 const branches = computed(() => {
@@ -76,7 +89,7 @@ async function load() {
   if (!teamId.value) return
   loading.value = true
   try {
-    const [data, projectRows, branchData] = await Promise.all([
+    const [data, projectRows, branchData, storyData] = await Promise.all([
       codeApi.commits(teamId.value, {
         ...filters.value,
         project_id: project.currentProjectId || 0,
@@ -85,17 +98,22 @@ async function load() {
       codeApi
         .branches(teamId.value, { project_id: project.currentProjectId || 0 })
         .catch(() => ({ results: [] })),
+      codeApi
+        .storyBranches(teamId.value, { project_id: project.currentProjectId || 0 })
+        .catch(() => ({ stories: [] })),
     ])
     rows.value = data.results || []
     summary.value = data.summary || summary.value
     projects.value = projectRows
     branchRows.value = branchData.results || []
-    if (!filters.value.branch && branchRows.value.length === 1) {
+    storyRows.value = storyData.stories || []
+    if (mode.value === 'story' && selectedStory.value) {
+      filters.value.branch = selectedStory.value.branch_name
+    } else if (!filters.value.branch && branchRows.value.length === 1) {
       filters.value.branch = branchRows.value[0].name
     }
     error.value = ''
     await loadGraph()
-    loadMainTree()
   } catch (err) {
     error.value = err.message
   } finally {
@@ -105,16 +123,7 @@ async function load() {
 
 async function loadGraph() {
   if (!teamId.value || !project.currentProjectId || !filters.value.branch) {
-    graph.value = {
-      nodes: [],
-      fork_point: '',
-      head: '',
-      status: 'pending',
-      synced_at: '',
-      truncated: false,
-      baseline: { sha: '', short_sha: '', source: 'live', outdated: false, pending_count: 0, merged_count: 0 },
-      baseline_candidates: [],
-    }
+    graph.value = { ...graph.value, nodes: [], base_nodes: [], baseline_candidates: [] }
     return
   }
   graphLoading.value = true
@@ -134,40 +143,51 @@ async function loadGraph() {
   }
 }
 
+function switchMode(next) {
+  if (mode.value === next) return
+  mode.value = next
+  if (next === 'story' && selectedStory.value) {
+    filters.value.branch = selectedStory.value.branch_name
+  }
+  loadGraph()
+}
+
+function onStoryChange() {
+  manualBase.value = ''
+  baselineMode.value = 'auto'
+  const story = selectedStory.value
+  if (story) {
+    filters.value.branch = story.branch_name
+    loadGraph()
+  }
+}
+
 function onBaselineChange() {
   loadGraph()
 }
 
-async function loadMainTree() {
-  mainNodes.value = []
-  mainError.value = ''
-  const proj = project.currentProject
-  if (!teamId.value || !proj?.repo_url) return
-  mainLoading.value = true
-  try {
-    const data = await codeApi.previewRepo(teamId.value, {
-      repo_url: proj.repo_url,
-      branch: proj.main_branch || 'main',
-    })
-    mainNodes.value = data.nodes || []
-  } catch (err) {
-    mainError.value = err.message
-  } finally {
-    mainLoading.value = false
+onMounted(async () => {
+  if (route.query.branch) {
+    mode.value = 'branch'
+    filters.value.branch = route.query.branch
   }
-}
-
-onMounted(() => {
-  filters.value.branch = route.query.branch || ''
-  load()
+  if (route.query.story) {
+    mode.value = 'story'
+    selectedStoryId.value = String(route.query.story)
+  }
+  await load()
 })
+
 watch(() => team.epoch, load)
 watch(() => project.epoch, load)
 watch(
   () => route.query.branch,
   (branch) => {
-    filters.value.branch = branch || ''
-    load()
+    if (branch) {
+      mode.value = 'branch'
+      filters.value.branch = branch
+      load()
+    }
   }
 )
 
@@ -266,7 +286,8 @@ async function syncFromLocal() {
         <nav class="u-label page__crumb">协作平台 / 代码工程 / 代码提交</nav>
         <h1 class="display">代码提交</h1>
         <p class="u-muted page__lead">
-          按分支展示相对基线的提交树；从迁出点起算，节点可点开看变更内容。
+          先按需求单看它绑定的开发分支相对基线的提交，再按分支逐条查看；基线默认跟随最新
+          {{ graph.base_branch || 'main' }}，也可手动指定。
         </p>
       </div>
       <div class="page__head-right">
@@ -314,30 +335,44 @@ async function syncFromLocal() {
     </section>
 
     <div class="filter-row">
-      <select v-model="filters.branch" class="underline-select" @change="loadGraph">
+      <div class="mode-switch">
+        <button class="btn btn--sm" :class="{ 'btn--primary': mode === 'story' }" @click="switchMode('story')">
+          按需求单
+        </button>
+        <button class="btn btn--sm" :class="{ 'btn--primary': mode === 'branch' }" @click="switchMode('branch')">
+          按分支
+        </button>
+      </div>
+
+      <select
+        v-if="mode === 'story'"
+        v-model="selectedStoryId"
+        class="underline-select"
+        @change="onStoryChange"
+      >
+        <option value="">选择需求单</option>
+        <option v-for="story in storyRows" :key="story.id" :value="String(story.id)">
+          {{ story.story_no }} · {{ story.title }}（{{ story.branch_name }}）
+        </option>
+      </select>
+
+      <select v-else v-model="filters.branch" class="underline-select" @change="loadGraph">
         <option value="">选择分支</option>
         <option v-for="branch in branches" :key="branch" :value="branch">{{ branch }}</option>
       </select>
+
       <input
         v-model="filters.keyword"
-        class="underline-input"
+        class="underline-input search-input"
         placeholder="搜索标题 / SHA / 作者"
         @keyup.enter="load"
       />
       <button class="btn btn--sm" @click="load">筛选</button>
       <div class="view-switch">
-        <button
-          class="btn btn--sm"
-          :class="{ 'btn--primary': view === 'graph' }"
-          @click="view = 'graph'"
-        >
+        <button class="btn btn--sm" :class="{ 'btn--primary': view === 'graph' }" @click="view = 'graph'">
           提交树
         </button>
-        <button
-          class="btn btn--sm"
-          :class="{ 'btn--primary': view === 'table' }"
-          @click="view = 'table'"
-        >
+        <button class="btn btn--sm" :class="{ 'btn--primary': view === 'table' }" @click="view = 'table'">
           明细表
         </button>
       </div>
@@ -356,18 +391,36 @@ async function syncFromLocal() {
       </div>
 
       <div v-else-if="!filters.branch" class="state-block">
-        <div class="state-block__title">请选择一条开发分支</div>
+        <div class="state-block__title">
+          {{ mode === 'story' ? '请选择一张需求单' : '请选择一条开发分支' }}
+        </div>
         <div class="state-block__desc">
-          分支列表来自已同步的仓库；在「分支查看」页点「查看提交树」也会直接跳到这里。
+          {{ mode === 'story'
+            ? '需求单在创建时绑定开发分支，选中后会显示该分支相对基线的提交。'
+            : '分支列表来自已同步的仓库；在「分支查看」页点「查看提交树」也会直接跳到这里。' }}
         </div>
       </div>
 
       <template v-else>
+        <div v-if="selectedStory && mode === 'story'" class="story-banner">
+          <span class="u-mono story-banner__no">{{ selectedStory.story_no }}</span>
+          <span class="story-banner__title">{{ selectedStory.title }}</span>
+          <span class="u-label">开发分支 {{ selectedStory.branch_name }}</span>
+          <span class="u-label">
+            待合入 <span class="u-num pending">{{ baseline.pending_count || 0 }}</span>
+            · 已合入 <span class="u-num merged">{{ baseline.merged_count || 0 }}</span>
+          </span>
+        </div>
+
         <div class="baseline-bar">
           <span class="u-label">基线</span>
           <select v-model="baselineMode" class="underline-select baseline-select" @change="onBaselineChange">
-            <option value="auto">自动 · 跟随最新 {{ currentBranch?.base_branch || graph.base_branch || 'main' }}</option>
-            <option value="manual">手动指定基线提交</option>
+            <option value="auto">
+              自动 · 跟随最新 {{ graph.base_branch || currentBranch?.base_branch || 'main' }}
+            </option>
+            <option value="manual" :disabled="!baselineCandidates.length">
+              手动指定基线提交{{ baselineCandidates.length ? '' : '（暂无可选提交）' }}
+            </option>
           </select>
           <select
             v-if="baselineMode === 'manual'"
@@ -433,12 +486,16 @@ async function syncFromLocal() {
             <div class="tree-panel__head">
               <span class="u-label tree-panel__title">
                 <i class="tree-panel__dot tree-panel__dot--base"></i>
-                {{ project.currentProject?.main_branch || 'main' }} 最新提交
+                {{ graph.base_branch || 'main' }} 最新提交
               </span>
-              <span class="u-label">{{ mainNodes.length }} commit</span>
+              <span class="u-label">{{ baseNodes.length }} commit</span>
             </div>
-            <GitGraph :nodes="mainNodes" :head="mainHead" :loading="mainLoading" variant="base" />
-            <p v-if="mainError" class="u-muted graph-hint">{{ mainError }}</p>
+            <GitGraph
+              :nodes="baseNodes"
+              :head="graph.base_head"
+              :loading="graphLoading"
+              variant="base"
+            />
           </section>
         </div>
       </template>
@@ -563,31 +620,31 @@ async function syncFromLocal() {
 .filter-row {
   display: flex;
   align-items: flex-end;
+  flex-wrap: wrap;
   gap: var(--space-4);
   margin-bottom: var(--space-6);
 }
-.filter-row .underline-select { max-width: 220px; }
-/* 搜索框占满剩余宽度；按钮不被挤压换行（避免中文逐字竖排） */
-.filter-row .underline-input {
-  flex: 1 1 240px;
-  width: auto;
-  min-width: 180px;
-}
+.filter-row .underline-select { max-width: 300px; }
+.filter-row .search-input { flex: 1 1 200px; width: auto; min-width: 160px; }
 .filter-row .btn,
+.mode-switch .btn,
 .view-switch .btn {
   flex-shrink: 0;
   white-space: nowrap;
 }
-.view-switch { display: flex; gap: var(--space-2); margin-left: auto; }
-.branch-meta {
+.mode-switch,
+.view-switch { display: flex; gap: var(--space-2); }
+.view-switch { margin-left: auto; }
+.story-banner {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: var(--space-4);
+  gap: var(--space-3);
   padding: var(--space-3) 0;
-  margin-bottom: var(--space-3);
   border-top: 1px solid var(--line-hair);
 }
-.graph-hint { margin-top: var(--space-3); font-size: var(--fs-label); }
+.story-banner__no { color: var(--accent); font-size: 13px; }
+.story-banner__title { font-weight: 600; }
 .baseline-bar {
   display: flex;
   align-items: center;
@@ -601,6 +658,15 @@ async function syncFromLocal() {
 .pending { color: var(--status-pending-accept); font-weight: 600; }
 .merged { color: var(--status-released); font-weight: 600; }
 .warn { color: var(--signal-warn); }
+.branch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  margin-bottom: var(--space-3);
+  border-top: 1px solid var(--line-hair);
+}
+.graph-hint { margin-top: var(--space-3); font-size: var(--fs-label); }
 .tree-panels {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -643,7 +709,6 @@ async function syncFromLocal() {
   .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .import-grid { grid-template-columns: 1fr; }
   .page__head { flex-direction: column; align-items: flex-start; }
-  .filter-row { flex-wrap: wrap; }
   .tree-panels { grid-template-columns: 1fr; }
 }
 </style>
