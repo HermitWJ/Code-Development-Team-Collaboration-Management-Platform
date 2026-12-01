@@ -1,8 +1,10 @@
 # 多人协作管理平台
 
-> 第一期全栈实现：需求单管理页（**平台的一个页面，不是平台本身**）· Vue 3 + Django + MySQL · 2026-11-27
-> 需求与架构依据：`多人协作管理平台_需求架构设计_需求单管理页.md`（v1.3）
-> 视觉依据：`前端视觉设计调研与设计准则.md`（v2.0）
+> 全栈实现：需求单 + 代码工程 + 协作与代码评审域 · Vue 3 + Django + MySQL · 更新 2026-12-01
+> 需求与架构依据：`docs/多人协作管理平台_需求架构设计_需求单管理页.md`（v1.3）
+> 评审域依据：`docs/多人协作管理平台_协作与代码评审域_功能设计.md`
+> AI CR 下钻：`docs/多人协作管理平台_AI代码评审AICR_范围与上下文设计.md`
+> 视觉依据：`前端视觉设计调研与设计准则.md`（本地设计稿，按 .git/info/exclude 不入库）
 
 ## 方向声明
 
@@ -11,7 +13,7 @@
 第二次评审后确定的三条硬约束：
 
 1. **平台级命名**：侧栏品牌 / 登录页 / 浏览器标题是「协作平台」；当前页 H1 是「需求单」；面包屑 `协作平台 / 项目管理 / 需求单`。导航按平台能力域分组（项目管理 / 代码工程 / 交付部署 / 洞察），Git 仓库、分支查看、流水线、部署记录等 9 项已占位。
-2. **状态即路径**：列表每行是 4 段迷你进度条，详情是带节点、连线与每步时间的横向流程图；已挂起 / 已取消走旁路标注，不硬塞进主线。
+2. **状态即路径**：列表每行是 6 段迷你进度条，详情是带节点、连线与每步时间的横向流程图；已挂起 / 已取消走旁路标注，不硬塞进主线。
 3. **一屏一个焦点**：需求表格与进度是主角，顶部只给上下文，不做 KPI 卡片或统计大屏。
 
 联网调研结论、设计令牌与反模式清单在 `前端视觉设计调研与设计准则.md`；平台定位与导航扩展位在 v1.3 设计文档。
@@ -20,11 +22,11 @@
 
 | 层 | 内容 |
 | --- | --- |
-| 后端 | Django + DRF：团队域、需求单域、发号、无评审状态机、乐观锁、commit 标题模板、成员反查鉴权、统一错误码；**代码工程域**（仓库只读接入、迁出点、提交树、webhook 同步） |
-| 前端 | Vue 3 + Vite + Pinia + Vue Router：平台级导航栏（4 能力域 10 项）、团队切换器与团队管理抽屉、需求单页、筛选/列表/新建/详情/编辑/状态轮转/一键复制，**分支提交树（手写 SVG 泳道图，节点可点看变更）**，手写 CSS 零组件库 |
-| 可视化 | `StoryProgress.vue`：列表 4 段迷你进度条 + 详情横向流程图（节点/连线/每步真实时间/旁路标注） |
-| 数据 | 5 张自建表 + Django 内置用户表；MySQL 8.0 为正式库，sqlite 为本地烟测分支 |
-| 辅助 | `seed_demo.py` 演示数据、`smoke_test.py` 端到端验收脚本、`.env.example` 变量清单 |
+| 后端 | Django + DRF：团队域、需求单域、发号、状态机（含验收通过）、乐观锁、commit 标题模板、成员反查鉴权、统一错误码；**代码工程域**（仓库只读接入、迁出点、提交树、webhook 同步）；**协作与代码评审域**（变更集、评审轮次、行级意见与回复、双待办、发布门禁、自动建单、Git 合并检测、轻量 state 接口） |
+| 前端 | Vue 3 + Vite + Pinia + Vue Router：平台级导航、团队/项目切换、需求单页、分支提交树、代码提交与 diff；**代码评审工作台**（待我评审 / 待我处理、三页签详情、行内 SVG 评论、P0-P2、回复与解决、门禁与验收按钮） |
+| 可视化 | `StoryProgress.vue`：6 段迷你进度条 + 详情横向流程图；评审页球权提示、门禁清单、评审轮次 |
+| 数据 | 需求/团队/代码工程/评审域自建表 + Django 内置用户表；MySQL 8.0 为正式库，sqlite 为本地烟测分支 |
+| 辅助 | `seed_demo.py` 演示数据、`smoke_test.py` 端到端验收（38 组）、`.env.example` 变量清单、`docs/` 设计文档 |
 
 ```mermaid
 flowchart TB
@@ -51,30 +53,47 @@ flowchart TB
 ## 目录
 
 ```
+docs/                     设计文档（需求、代码工程、评审、通知、AI CR）
 backend/
   manage.py  requirements.txt  .env.example
   seed_demo.py            本地演示数据
-  smoke_test.py           端到端验收（10 组检查）
+  smoke_test.py           端到端验收（38 组检查）
   config/                 settings / urls / wsgi / asgi
   apps/common/            权限类、异常、查询隔离、分页
   apps/accounts/          登录 / 当前用户 / 退出 / 用户搜索
   apps/teams/             Team / TeamMember / TeamCounter + 成员管理
   apps/stories/           Story / StoryTransition + 发号、状态机、commit 标题
-  apps/code/              CodeBranch / SyncTask + git 只读操作、迁出点、webhook
+  apps/code/              CodeBranch / SyncTask / ChangeSet / CodeReview / ReviewComment
+                          git 只读操作、迁出点、webhook、评审服务与门禁
 frontend/
   package.json  vite.config.js  index.html  .env.example
-  src/config/menuConfig.js      平台导航唯一数据源（4 能力域 / 10 项）
-  src/config/constants.js       展示用中文标签 + 状态主线步骤
+  src/config/menuConfig.js      平台导航唯一数据源（按能力域分组）
+  src/config/constants.js       展示用中文标签 + 六步状态主线 + P0-P2
   src/styles/                   tokens.css / base.css / components.css（深色设计系统）
   src/router / stores / api / utils
   src/layouts/AppShell.vue
   src/components/               SideNav / TopBar / TeamSwitcher / TeamManageDrawer / ToastHost
   src/views/Login.vue
-  src/views/story/               StoryManage + components/
-                                 （含 StoryProgress.vue 状态流程图）
-  src/views/code/                项目管理 / 分支查看 / 代码提交 / commit 详情
-  src/components/GitGraph.vue    分支提交树（手写 SVG 泳道图）
+  src/views/story/              StoryManage + components/
+                                （含 StoryProgress.vue 状态流程图）
+  src/views/code/               项目管理 / 分支查看 / 代码提交 / commit 详情
+                                / ReviewList / ReviewDetail
+  src/views/code/components/    ReviewCommentCard.vue（行内评论卡片）
+  src/components/GitGraph.vue   分支提交树（手写 SVG 泳道图）
 ```
+
+## 设计文档
+
+所有设计稿统一放在 `docs/`，不再散落在仓库根目录：
+
+- `docs/多人协作管理平台_需求架构设计_需求单管理页.md`
+- `docs/多人协作管理平台_代码工程域_仓库同步与分支树设计.md`
+- `docs/多人协作管理平台_协作与代码评审域_功能设计.md`
+- `docs/多人协作管理平台_通知与协作触达_方案设计.md`
+- `docs/多人协作管理平台_实时通知渠道_方案评估.md`
+- `docs/多人协作管理平台_AI代码评审AICR_范围与上下文设计.md`
+
+视觉调研稿 `前端视觉设计调研与设计准则.md` 属于本地个人设计材料，按 `.git/info/exclude` 不入库。
 
 ## 快速启动
 
@@ -158,6 +177,13 @@ python manage.py runserver 127.0.0.1:8000
 | `GET` | `/api/v1/teams/{id}/code/branches/` | 分支列表（迁出点 / HEAD / 同步状态） |
 | `GET` | `/api/v1/teams/{id}/code/graph/` | 分支提交树（节点 + 父提交关系） |
 | `GET` | `/api/v1/teams/{id}/code/commits/{sha}/diff/` | commit 变更文件与 diff（实时取自镜像仓库，不入库） |
+| `GET` / `POST` | `/api/v1/teams/{id}/code/change-sets/` | 变更集列表 / 基于分支创建或刷新 |
+| `GET` | `/api/v1/teams/{id}/code/change-sets/{cid}/` | 变更集详情：文件、相对基线的 commit、评审轮次、意见 |
+| `GET` | `/api/v1/teams/{id}/code/change-sets/{cid}/state/` | 轻量状态：评论/回复/解决后刷新，不重算 diff |
+| `POST` | `.../change-sets/{cid}/reviews/` | 提交一轮评审结论 |
+| `GET` / `POST` | `.../change-sets/{cid}/comments/` | 行级意见列表 / 新增意见或回复 |
+| `PATCH` | `.../comments/{id}/` | 编辑 / 标记已解决 |
+| `GET` | `/api/v1/teams/{id}/code/review-inbox/` | 评审工作台：待我评审 / 待我处理 |
 | `POST` | `/api/v1/teams/{id}/code/sync/` | 手动立即同步一条分支 |
 | `POST` | `/api/v1/teams/{id}/code/projects/inspect/` | 检查仓库连通性并列出远端分支 |
 | `POST` | `/api/v1/webhooks/git/{token}/` | Git push 事件入口（公开，靠 token + 签名鉴权） |
@@ -180,31 +206,30 @@ python manage.py runserver 127.0.0.1:8000
 | **状态呈现（v1.3 改）** | 状态文字标签 | 列表 4 段进度条 + 详情横向流程图（节点/连线/每步时间/旁路） | 评审要求：单文字不够一目了然当前进展 |
 | 行点击 | 整行打开详情 | 整行可点 + 标题可聚焦按钮 | 键盘可达，`:focus-visible` 有焦点环 |
 
-状态机（规划中 → 开发中 → 待测试 → 已发布，取消评审）、单号规则、需求类型枚举、commit 标题格式、团队隔离、导航栏扩展位与接口契约，**全部按 v1.3 文档实现**。
+状态机（规划中 → 开发中 → 待测试 → 待验收 → 验收通过 → 已发布，取消/挂起走旁路）、单号规则、需求类型枚举、commit 标题格式、团队隔离、代码评审门禁、导航栏扩展位与接口契约，**按 v1.3 与评审域设计文档实现**。
 
 ## 验证记录（本机实跑）
 
 | 检查 | 结果 |
 | --- | --- |
 | `python manage.py check` | 0 issues |
-| `python manage.py makemigrations` + `migrate` | 6 个 app 全部建表成功 |
-| `python smoke_test.py` | 10 组全通过：发号、白名单、commit 标题精确值、无评审状态机、409 版本冲突、非法流转、伪造角色、非成员 403、类型枚举、特殊字符清洗、跨团队 404 |
-| `npm run build` | 成功，68 modules，JS 150 KB / CSS 25 KB |
-| 浏览器实拍（第一轮） | 登录 → 列表 → 详情抽屉 → 新建弹窗 → 实际创建 `STAR-1024` 全流程可用；控制台 0 个 error |
-| 浏览器实拍（改版后） | 深色工作台、平台级品牌与四组导航、面包屑、列表进度段、详情主线流程图（已发布）与旁路流程图（已挂起）均正确；控制台 0 个 error |
+| `python manage.py makemigrations --check` + `migrate` | 无待生成迁移；7 个 app 建表成功 |
+| `python smoke_test.py` | 38 组全通过：发号、状态机、验收两步、评审角色、门禁、双待办、通知、分支同步、webhook 验签等 |
+| `npm run build` | 成功，105 modules，JS 约 281 KB / CSS 约 90 KB |
+| 浏览器实拍 | 需求单六步进度、分支树、代码评审三页签、行内评论、待我评审 / 待我处理、验收按钮均正常；控制台 0 个 error |
 
-第一轮实拍修掉了三个真实问题：数字列被省略号截断、侧栏/顶栏 sticky 叠加遮住首行、宽表把「复制」列挤出视口；改版后八列在常见桌面视口内仍完整可见。
+评审域还额外处理了三类易错点：变更集按「需求单 + 分支」复用但不会串单；评论不再触发 diff 重算；合并状态由 Git 自动检测，不参与评审门禁。
 
 ## 后续功能怎么加
 
-导航栏预留不是空框。`frontend/src/config/menuConfig.js` 已按平台能力域分好四组、共 10 项（1 项可用 + 9 项 `enabled: false`），界面上显示灰色「待开放」：
+导航栏预留不是空框。`frontend/src/config/menuConfig.js` 已按平台能力域分组；需求单、项目管理、需求单分支、代码提交、代码评审已开放，其余显示灰色「待开放」：
 
 | 能力域 | 模块 |
 | --- | --- |
-| 项目管理 | 需求单（本期）、迭代、缺陷 |
-| 代码工程 | Git 仓库、分支查看、代码评审 |
-| 交付部署 | 流水线、部署记录、环境配置 |
-| 洞察 | 数据报表 |
+| 项目管理 | 需求单（已实现）、迭代（待开放）、缺陷（待开放） |
+| 代码工程 | 项目管理（已实现）、需求单分支（已实现）、代码提交（已实现）、代码评审（已实现） |
+| 交付部署 | 流水线、部署记录、环境配置（均待开放） |
+| 洞察 | 数据报表（待开放） |
 
 加一个功能只需三步：
 
@@ -216,7 +241,7 @@ python manage.py runserver 127.0.0.1:8000
 
 ## 仓库接入与自动同步
 
-代码工程域以**只读**方式接入远程仓库：平台不写回仓库、不做 PR / 评审 / 合并，diff 原文不入库。
+代码工程域以**只读**方式接入远程仓库：平台不写回仓库、不自动 push、不代替 GitHub 做合并；代码评审在平台内完成，diff 原文实时从镜像读取、不入库。
 
 ```mermaid
 flowchart LR
@@ -245,7 +270,7 @@ python manage.py code_sync_worker          # 常驻：消费任务 + 定时校�
 python manage.py code_sync_worker --once   # 排障：只跑一轮
 ```
 
-凭证只放环境变量（只读 Deploy Key、`GIT_WEBHOOK_SECRET`），不入库、不下发前端。完整设计见《多人协作管理平台_代码工程域_仓库同步与分支树设计.md》。
+凭证只放环境变量（只读 Deploy Key、`GIT_WEBHOOK_SECRET`），不入库、不下发前端。完整设计见 `docs/多人协作管理平台_代码工程域_仓库同步与分支树设计.md`。
 
 ## 本地生成物与仓库
 
