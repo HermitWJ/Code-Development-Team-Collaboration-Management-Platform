@@ -3,6 +3,8 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { getToken } from '../api/http'
 import AppShell from '../layouts/AppShell.vue'
 import Login from '../views/Login.vue'
+import AgentCenter from '../views/AgentCenter.vue'
+import AgentEdit from '../views/AgentEdit.vue'
 import Dashboard from '../views/Dashboard.vue'
 import TeamSettings from '../views/TeamSettings.vue'
 import BranchList from '../views/code/BranchList.vue'
@@ -70,6 +72,21 @@ const routes = [
         path: 'teams/:teamId/reviews',
         name: 'code-reviews',
         component: ReviewList,
+      },
+      {
+        path: 'teams/:teamId/agents',
+        name: 'agents',
+        component: AgentCenter,
+      },
+      {
+        path: 'teams/:teamId/agents/new',
+        name: 'agent-new',
+        component: AgentEdit,
+      },
+      {
+        path: 'teams/:teamId/agents/:agentId',
+        name: 'agent-edit',
+        component: AgentEdit,
       },
       {
         path: 'teams/:teamId/reviews/:changeSetId',

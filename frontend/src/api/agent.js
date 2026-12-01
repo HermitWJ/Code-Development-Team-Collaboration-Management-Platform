@@ -1,0 +1,28 @@
+import { request } from './http'
+
+// 智能体平台：智能体是产品对象（名称/英文名/标签/Prompt/模型/发布状态）
+export const agentApi = {
+  list: (teamId, params) => request(`/teams/${teamId}/agents/`, { params }),
+  create: (teamId, data) =>
+    request(`/teams/${teamId}/agents/`, { method: 'POST', data }),
+  detail: (teamId, agentId) =>
+    request(`/teams/${teamId}/agents/${agentId}/`),
+  update: (teamId, agentId, data) =>
+    request(`/teams/${teamId}/agents/${agentId}/`, { method: 'PATCH', data }),
+  remove: (teamId, agentId) =>
+    request(`/teams/${teamId}/agents/${agentId}/`, { method: 'DELETE' }),
+  // action: publish / archive / draft
+  publish: (teamId, agentId, action) =>
+    request(`/teams/${teamId}/agents/${agentId}/publish/${action}/`, {
+      method: 'POST',
+    }),
+  star: (teamId, agentId) =>
+    request(`/teams/${teamId}/agents/${agentId}/star/`, { method: 'POST' }),
+  unstar: (teamId, agentId) =>
+    request(`/teams/${teamId}/agents/${agentId}/star/`, { method: 'DELETE' }),
+  preview: (teamId, agentId, message) =>
+    request(`/teams/${teamId}/agents/${agentId}/preview/`, {
+      method: 'POST',
+      data: { message },
+    }),
+}
