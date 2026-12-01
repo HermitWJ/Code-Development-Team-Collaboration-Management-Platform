@@ -27,6 +27,7 @@ DOING_STATUSES = {
     Story.STATUS_DEVELOPING,
     Story.STATUS_PENDING_TEST,
     Story.STATUS_PENDING_ACCEPT,
+    Story.STATUS_ACCEPTED,
 }
 BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9._/\-]+$")
 SHORTSTAT_PATTERN = re.compile(
@@ -73,6 +74,11 @@ def update_story(story, data):
     if not updated:
         raise ApiError(409, "VERSION_CONFLICT", "内容已被别人改过，请刷新后重试")
     story.refresh_from_db()
+    # 需求单改名后，已生成的变更集标题同步刷新，评审列表才不会显示旧单信息
+    if "title" in fields:
+        from apps.code.models import ChangeSet
+
+        ChangeSet.objects.filter(story=story).update(title=story.title[:255])
     if next_assignee_id and next_assignee_id != previous_assignee_id:
         notify_assignee(story, next_assignee_id, version=story.version)
     return story
@@ -92,6 +98,12 @@ def perform_transition(story, user, role, action, version, remark):
             400 if code == "INVALID_PARAM" else 409
         )
         raise ApiError(http_status, code, message)
+
+    # 验收门禁：验收通过前必须评审通过；发布前再校验一次，防止验收后又改代码
+    if action in ("accept", "release"):
+        from apps.code.review_service import release_gate_error
+
+        release_gate_error(story)
 
     from_status = story.status
     updated = Story.objects.filter(
@@ -115,6 +127,15 @@ def perform_transition(story, user, role, action, version, remark):
         remark=remark or "",
     )
     story.refresh_from_db()
+    if to_status == Story.STATUS_PENDING_ACCEPT:
+        # 进入待验收：按需求单绑定的分支自动建评审单，并提醒评审角色
+        from apps.code.review_service import (
+            auto_create_review_for_story,
+            notify_review_needed,
+        )
+
+        auto_create_review_for_story(story, user)
+        notify_review_needed(story, user)
     notify_status_change(story, user, from_status, to_status)
     return story, from_status, to_status
 

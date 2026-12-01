@@ -10,6 +10,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.code.review_service import gate_for_story
 from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
 from apps.common.pagination import StandardPagination
@@ -129,6 +130,8 @@ class StoryDetailView(TeamContextMixin, APIView):
         payload["transitions"] = StoryTransitionSerializer(rows, many=True).data
         # 分支绑定、相对 main 的新增 commit 与总信息，一次返回给详情页
         payload["branch_summary"] = build_branch_summary(story)
+        # 待验收环节的评审门禁：只读平台评审数据，不触发 git 拉取
+        payload["code_review_gate"] = gate_for_story(story)
         return Response(payload)
 
     def patch(self, request, team_id, story_id):
@@ -195,6 +198,7 @@ class TransitionListCreateView(TeamContextMixin, APIView):
         rows = StoryTransition.objects.filter(story=story).select_related("operator")
         story_data["transitions"] = StoryTransitionSerializer(rows, many=True).data
         story_data["branch_summary"] = build_branch_summary(story)
+        story_data["code_review_gate"] = gate_for_story(story)
         return Response(
             {
                 "story_no": story.story_no,
