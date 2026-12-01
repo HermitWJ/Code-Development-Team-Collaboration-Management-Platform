@@ -3,8 +3,8 @@
 export default [
   { key: 'dashboard', title: '工作看板', path: 'dashboard', group: '工作台', enabled: true },
 
-  { key: 'team-settings', title: '团队设置', path: 'settings', group: '团队与项目管理', enabled: true },
-  { key: 'projects', title: '项目管理', path: 'projects', group: '团队与项目管理', enabled: true },
+  { key: 'team-settings', title: '团队设置', path: 'settings', group: '团队管理', enabled: true },
+  { key: 'projects', title: '项目管理', path: 'projects', group: '项目管理', enabled: true },
 
   { key: 'story', title: '需求单', path: 'stories', group: '项目管理', enabled: true },
   { key: 'iteration', title: '迭代', path: 'iterations', group: '项目管理', enabled: false },
