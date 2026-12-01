@@ -11,10 +11,10 @@ description: >-
 
 # 团队提交流程
 
-这个项目的提交有三条硬规则，违反任何一条都会在 CI 或主干保护上被挡下来。与其等 CI 报错，
-不如提交前在本地用同样的标准跑一遍 —— 这个 skill 就是把这件事标准化。
+这个项目的提交有四条硬规则，违反任何一条都会在 CI、主干保护或本地运行时被挡下来。
+与其等出问题，不如提交前在本地用同样的标准跑一遍 —— 这个 skill 就是把这件事标准化。
 
-## 三条规则（以及为什么）
+## 四条规则（以及为什么）
 
 ### 1. 不在 main 上提交，改动走 feat 分支 + PR
 
@@ -41,12 +41,32 @@ rebase 后的提交），这是正常流程；这条规则拦的是「把还没�
 CI 定义在 `.github/workflows/ci.yml`，它就是唯一权威标准。下面的脚本会解析这个文件，
 把里面声明的步骤在本地复跑一遍，避免"本地能跑、CI 红了"。
 
-## 执行步骤
+### 4. 开发前先对齐最新 main 基线（每次都要生效）
 
-### 第 1 步：确认在开发分支上
+本仓库是**前后端同仓**：`frontend/` 和 `backend/` 共享同一个工作目录、同一条检出的分支。
+开发分支落后 main 时，切到这条分支意味着工作目录里的**另一半代码也退回旧版**——
+前端新页面配旧后端接口就是 404，权限类修复没跟上是 403（2026-11-30 提交树页两连坑）。
+
+所以每次开始开发（以及提交前）必须先做：
 
 ```bash
-git rev-parse --abbrev-ref HEAD     # 期望 feat/* 或其他非主干分支
+git fetch origin
+git rebase origin/main     # 在 feat/* 分支上把基线对齐到最新 main
+```
+
+- 落后了才需要 rebase；`git rev-list --count HEAD..origin/main` 为 0 就是已对齐；
+- rebase 有冲突时先解决再继续，拿不准就 abort 后求助；
+- 检查脚本（precommit_check.py）把「基线对齐检查」列为一等公民：落后 main 直接 FAIL，
+  提交都过不了，不用等运行时炸。
+
+## 执行步骤
+
+### 第 1 步：对齐基线 + 确认在开发分支上
+
+```bash
+git fetch origin
+git rebase origin/main             # 落后 main 就 rebase 对齐
+git rev-parse --abbrev-ref HEAD    # 期望 feat/* 或其他非主干分支
 ```
 
 在 `main` 上就先 `git switch -c feat/<主题>`，别在主干上改代码。

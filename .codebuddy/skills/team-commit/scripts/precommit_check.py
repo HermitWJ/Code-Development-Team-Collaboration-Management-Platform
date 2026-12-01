@@ -247,6 +247,30 @@ def main() -> int:
     else:
         results.append(("分支检查", True, f"当前分支 {branch}"))
 
+    # 基线对齐：本仓库前后端同仓，开发分支落后 main 时，工作目录里的
+    # 另一半代码也是旧的（2026-11-30 教训：旧基线跑出新前端，后端 404/403）
+    if branch not in PROTECTED_BRANCHES:
+        fetch = subprocess.run(
+            ["git", "fetch", "origin", "main"],
+            cwd=root, capture_output=True, text=True, timeout=60, check=False,
+        )
+        ref = "origin/main" if fetch.returncode == 0 else "main"
+        note = "" if fetch.returncode == 0 else "（fetch 失败，按本地 main 判断）"
+        behind = git(root, "rev-list", "--count", f"HEAD..{ref}")
+        if behind and behind != "0":
+            results.append(
+                (
+                    "基线对齐检查",
+                    False,
+                    f"当前分支落后 {ref} {behind} 个提交{note}；"
+                    f"请先 git rebase {ref} 对齐基线再提交",
+                )
+            )
+        else:
+            results.append(
+                ("基线对齐检查", True, f"已包含最新 {ref} {note}".rstrip())
+            )
+
     message = args.message or git(root, "log", "-1", "--pretty=%B")
     ok, detail = check_message(message, bool(args.message))
     results.append(("commit message 校验", ok, detail))
