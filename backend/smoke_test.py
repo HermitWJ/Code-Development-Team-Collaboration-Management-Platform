@@ -9,6 +9,10 @@
 """
 import os
 
+# AI 评审走本地确定性桩：烟测不产生任何网络请求，也不会真的调用模型
+os.environ.setdefault("AI_REVIEW_PROVIDER", "fixture")
+os.environ.setdefault("AI_REVIEW_SYNC", "true")
+
 import django
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
@@ -99,7 +103,7 @@ def main():
     Story.objects.filter(team=team, no_seq__gte=1024).delete()
     # 脚本若在中途中断，项目会残留并导致下次运行 slug 冲突；先清干净
     Project.objects.filter(
-        team=team, slug__in=["SMOKE1", "SMOKE-SYNC", "GATE"]
+        team=team, slug__in=["SMOKE1", "SMOKE-SYNC", "GATE", "AI-REVIEW"]
     ).delete()
     review_project = gate_project(team)
     # 成员归位：脚本中途失败可能改了角色，或把人留在团队里，污染下一次运行
@@ -693,9 +697,502 @@ def main():
     assert "状态变为" in status_notices[0]["title"], status_notices[0]
     checks.append("站内通知：指派/状态流转触发 / 幂等 / 标记已读")
 
+    # ---- AI 代码评审（AICR）---------------------------------------------
+    import json
+    from pathlib import Path as _Path
+
+    from apps.ai_review.models import AIReviewRun
+    from apps.ai_review.providers import ScriptedProvider
+    from apps.ai_review.service import review_summary, trigger_review
+    from apps.code.models import ReviewComment
+    from apps.code.review_service import build_readiness
+
+    # 把团队默认智能体临时钉到本地桩：烟测绝不能真的调用线上模型花 token
+    from apps.agents.models import Agent as SmokeAgent
+
+    previous_default_id = (
+        SmokeAgent.objects.filter(team=team, kind="code_review", is_default=True)
+        .exclude(slug__startswith="smoke-")
+        .values_list("id", flat=True)
+        .first()
+    )
+    SmokeAgent.objects.filter(team=team, slug__startswith="smoke-").delete()
+    SmokeAgent.objects.create(
+        team=team,
+        name="烟测桩",
+        slug="smoke-pin",
+        provider="fixture",
+        model="fixture",
+        status="published",
+        enabled=True,
+        is_default=True,
+        created_by=zhangsan_user,
+    )
+
+    ai_repo = tempfile.mkdtemp(prefix="collab-smoke-ai-")
+    base_source = "\n".join(
+        f"def handler_{index}():\n    return {index}" for index in range(1, 6)
+    )
+    feature_source = base_source + (
+        "\ndef export_month(request):\n"
+        "    story = Story.objects.get(id=request.sid)\n"
+        "    return Response(export(story))\n"
+    )
+    git_run(ai_repo, "init", "-b", "main")
+    git_run(ai_repo, "config", "user.name", "smoke")
+    git_run(ai_repo, "config", "user.email", "smoke@example.com")
+    _Path(ai_repo, "app.py").write_text(base_source + "\n", encoding="utf-8")
+    git_run(ai_repo, "add", ".")
+    git_run(ai_repo, "commit", "-m", "feat: 基线提交")
+    git_run(ai_repo, "checkout", "-b", "feature/ai-1024")
+    _Path(ai_repo, "app.py").write_text(feature_source, encoding="utf-8")
+    git_run(ai_repo, "add", ".")
+    git_run(ai_repo, "commit", "-m", "feat: 支持导出月报 --story=1099")
+
+    ai_project = Project.objects.create(
+        team=team,
+        name="AI 评审演示项目",
+        slug="AI-REVIEW",
+        repo_url="",
+        clone_url=ai_repo,
+        main_branch="main",
+    )
+    ai_story = create(
+        zhangsan,
+        base,
+        "支持导出月报（AI 评审）",
+        project_id=ai_project.id,
+        branch_name="feature/ai-1024",
+        assignee_id=lisi_id,
+        acceptance_criteria=[
+            {"text": "支持按月份导出 CSV"},
+            {"text": "空结果返回 404 并提示该月无数据"},
+            {"text": "导出行为写入操作日志"},
+        ],
+    )
+    assert len(ai_story["acceptance_criteria"]) == 3, ai_story
+    version = ai_story["version"]
+    for action in ("start", "submit_test", "submit_accept"):
+        response = move(zhangsan, base, ai_story["id"], action, version)
+        assert response.status_code == 201, (response.status_code, response.data)
+        version = response.data["version"]
+
+    ai_set = ChangeSet.objects.get(story_id=ai_story["id"])
+    assert ai_set.head_sha, "进入待验收后应自动建变更集并算出 head"
+    first_run = AIReviewRun.objects.filter(change_set=ai_set).first()
+    assert first_run is not None, "进入待验收应自动触发首评"
+    assert first_run.status == AIReviewRun.STATUS_DONE, first_run.error
+    assert first_run.trigger == AIReviewRun.TRIGGER_AUTO_FIRST
+    assert first_run.verdict == AIReviewRun.VERDICT_INSUFFICIENT, first_run.verdict
+    assert not ReviewComment.objects.filter(change_set=ai_set).exists()
+    checks.append("AICR：进入待验收自动首评 / 桩模型不编造意见（无法判断）")
+
+    # 同一 head 的自动评审幂等：不会重复烧 token
+    again = trigger_review(ai_set, trigger=AIReviewRun.TRIGGER_AUTO_FIRST)
+    assert again.id == first_run.id, (again.id, first_run.id)
+    checks.append("AICR：自动评审按 head 幂等")
+
+    # 真实结论：行号越界的意见被丢弃，安全六类补齐
+    payload = {
+        "summary": "新增导出接口；空数据分支未实现，接口缺团队归属校验",
+        "requirement_coverage": [
+            {
+                "requirement": "支持按月份导出 CSV",
+                "status": "satisfied",
+                "evidence": "app.py:11",
+                "confidence": "high",
+            },
+            {
+                "requirement": "空结果返回 404 并提示该月无数据",
+                "status": "violated",
+                "evidence": "app.py:13",
+                "confidence": "high",
+            },
+            {
+                "requirement": "导出行为写入操作日志",
+                "status": "unknown",
+                "evidence": "",
+                "confidence": "low",
+                "missing_info": "未找到 operation_log 调用",
+            },
+        ],
+        "security_check": [
+            {
+                "category": "authz",
+                "status": "finding",
+                "evidence": "app.py:11",
+                "note": "按 sid 直取，未见团队归属校验",
+            },
+            {"category": "xss", "status": "pass", "note": "无新增渲染点"},
+            {"category": "secret", "status": "pass", "note": "无硬编码凭据"},
+            {"category": "sql", "status": "pass", "note": "仅 ORM"},
+            {"category": "path", "status": "pass", "note": "路径服务端拼接"},
+            {"category": "exec", "status": "na", "note": "本次未涉及"},
+        ],
+        "issues": [
+            {
+                "file_path": "app.py",
+                "line_no": 13,
+                "severity": "major",
+                "category": "correctness",
+                "title": "空结果仍返回 200",
+                "evidence": "第 13 行未判空",
+                "impact": "前端分不清无数据与失败",
+                "suggestion": "空结果返回 404",
+                "confidence": "high",
+                "violates": "空结果返回 404 并提示该月无数据",
+            },
+            {
+                "file_path": "app.py",
+                "line_no": 11,
+                "severity": "p1",
+                "category": "security",
+                "title": "可能跨团队导出",
+                "evidence": "第 11 行按 id 直取",
+                "impact": "猜到 id 即可导出别团队数据",
+                "suggestion": "复用团队归属校验",
+                "confidence": "high",
+            },
+            {
+                "file_path": "app.py",
+                "line_no": 999,
+                "severity": "p2",
+                "category": "redundancy",
+                "title": "行号越界应被丢弃",
+                "suggestion": "不会落库",
+            },
+        ],
+        "not_covered": ["未接入 CI", "前后端契约未校验"],
+    }
+    run2 = trigger_review(
+        ai_set,
+        trigger=AIReviewRun.TRIGGER_MANUAL,
+        force=True,
+        provider=ScriptedProvider([{"content": json.dumps(payload)}]),
+    )
+    assert run2.status == AIReviewRun.STATUS_DONE, run2.error
+    assert run2.verdict == AIReviewRun.VERDICT_ISSUES, run2.verdict
+    assert run2.counts["p1"] == 2, run2.counts
+    assert run2.counts["dropped"] == 1, run2.counts
+    assert len(run2.security_check) == 6, run2.security_check
+    assert [row["status"] for row in run2.security_check].count("pass") == 4
+    ai_comments = list(
+        ReviewComment.objects.filter(change_set=ai_set).order_by("line_no")
+    )
+    assert len(ai_comments) == 2, [row.line_no for row in ai_comments]
+    assert all("【建议】" in row.body for row in ai_comments)
+    assert ai_comments[0].severity == "p1" and ai_comments[1].severity == "p1"
+    checks.append("AICR：severity 归一 / 越界行号丢弃 / 安全六类补齐 / 五段式正文")
+
+    # AI 意见不阻断验收；只有「P0 且人工确认」才进硬门禁
+    gate = build_readiness(ai_set)
+    assert gate["open_comments"] == 0, gate
+    ai_items = {item["key"]: item for item in gate["items"]}
+    assert ai_items["ai"]["ok"] is True and ai_items["ai"]["skipped"] is False
+    p0_comment = ai_comments[0]
+    p0_comment.severity = ReviewComment.SEVERITY_P0
+    p0_comment.confirmed_by_human = True
+    p0_comment.save(update_fields=["severity", "confirmed_by_human"])
+    gate = build_readiness(ai_set)
+    assert gate["open_comments"] == 1 and not gate["ready"], gate
+    checks.append("AICR：AI 意见默认不阻断 / 人工确认的 P0 才阻断")
+
+    # 复评：上轮意见沿用（仍存在）、已修复单列，不重复建行
+    ai_comments[0].severity = ReviewComment.SEVERITY_P1
+    ai_comments[0].save(update_fields=["severity"])
+    payload2 = {
+        "summary": "空数据分支仍未处理",
+        "requirement_coverage": [
+            {"requirement": "支持按月份导出 CSV", "status": "satisfied"},
+            {"requirement": "空结果返回 404 并提示该月无数据", "status": "violated"},
+            {"requirement": "导出行为写入操作日志", "status": "satisfied"},
+        ],
+        "security_check": [
+            {"category": "authz", "status": "pass", "note": "已补团队校验"},
+            {"category": "xss", "status": "pass"},
+            {"category": "secret", "status": "pass"},
+            {"category": "sql", "status": "pass"},
+            {"category": "path", "status": "pass"},
+            {"category": "exec", "status": "na"},
+        ],
+        "issues": [
+            {
+                "file_path": "app.py",
+                "line_no": 13,
+                "severity": "p1",
+                "category": "correctness",
+                "title": "空结果仍返回 200",
+                "evidence": "第 13 行未判空",
+                "suggestion": "空结果返回 404",
+                "confidence": "high",
+            }
+        ],
+        "fixed_previous": [ai_comments[0].id],
+    }
+    run3 = trigger_review(
+        ai_set,
+        trigger=AIReviewRun.TRIGGER_MANUAL,
+        force=True,
+        provider=ScriptedProvider([{"content": json.dumps(payload2)}]),
+    )
+    assert run3.status == AIReviewRun.STATUS_DONE, run3.error
+    assert run3.counts["persisting"] == 1, run3.counts
+    assert run3.counts["fixed"] == 1, run3.counts
+    assert run3.counts["new"] == 0, run3.counts
+    assert ReviewComment.objects.filter(change_set=ai_set).count() == 2
+    ai_comments[1].refresh_from_db()
+    ai_comments[0].refresh_from_db()
+    assert ai_comments[1].issue_state == "persisting", ai_comments[1].issue_state
+    assert ai_comments[0].issue_state == "fixed", ai_comments[0].issue_state
+    checks.append("AICR：复评沿用上轮意见（仍存在/已修复），不重复建行")
+
+    # Agent 接入：成员只读，负责人/管理员/验收负责人可改；密钥只回显掩码
+    from apps.agents.models import Agent
+
+    agents_url = f"/api/v1/teams/{team_id}/agents/"
+    # 只清理烟测自己创建的智能体，绝不碰团队真实配置
+    Agent.objects.filter(team=team, slug__startswith="smoke-").delete()
+    response = lisi.post(
+        agents_url,
+        {
+            "name": "成员不该能建",
+            "slug": "lisi-agent",
+            "provider": "fixture",
+            "model": "fixture",
+        },
+        format="json",
+    )
+    assert response.status_code == 403, (response.status_code, response.data)
+    response = zhangsan.post(
+        agents_url,
+        {
+            "name": "烟测评审桩",
+            "slug": "smoke-review-bot",
+            "description": "检查越权、空数据分支与重复实现",
+            "tags": ["代码评审", "安全"],
+            "business": "研发效能",
+            "prompt": "重点检查团队归属校验与空数据分支",
+            "kind": "code_review",
+            "provider": "fixture",
+            "model": "fixture",
+            "api_key": "sk-smoke-1234abcd",
+            "note": "烟测夹具",
+        },
+        format="json",
+    )
+    assert response.status_code == 201, (response.status_code, response.data)
+    agent_row = response.data
+    assert "api_key" not in agent_row, agent_row
+    assert agent_row["key_hint"] == "…abcd", agent_row["key_hint"]
+    assert agent_row["status"] == "draft", agent_row["status"]
+    assert agent_row["tags"] == ["代码评审", "安全"], agent_row["tags"]
+    assert agent_row["owner"]["username"] == "zhangsan"
+    stored = Agent.objects.get(id=agent_row["id"])
+    assert "sk-smoke" not in stored.api_key_cipher
+    assert stored.get_api_key() == "sk-smoke-1234abcd"
+
+    # 草稿不能接入评审：先挡住，避免半成品被误用
+    from apps.common.exceptions import ApiError as SmokeApiError
+
+    try:
+        trigger_review(ai_set, trigger="manual", force=True,
+                       agent_id=agent_row["id"])
+    except SmokeApiError as exc:
+        assert exc.code == "AGENT_NOT_READY", exc.code
+    else:
+        raise AssertionError("草稿智能体不应能被评审使用")
+    response = zhangsan.post(f"{agents_url}{agent_row['id']}/publish/publish/")
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["status"] == "published", response.data["status"]
+
+    # 英文名 / 同名唯一；收藏与筛选
+    response = zhangsan.post(
+        agents_url,
+        {
+            "name": "另一个名字",
+            "slug": "smoke-review-bot",
+            "provider": "fixture",
+            "model": "fixture",
+        },
+        format="json",
+    )
+    assert response.status_code == 400, (response.status_code, response.data)
+    response = lisi.post(f"{agents_url}{agent_row['id']}/star/")
+    assert response.status_code == 200 and response.data["starred"] is True, response.data
+    assert response.data["star_count"] == 1, response.data
+    response = lisi.get(agents_url, {"tab": "starred"})
+    assert any(
+        row["id"] == agent_row["id"] for row in response.data["results"]
+    ), response.data["results"]
+    assert response.data["counts"]["starred"] >= 1, response.data["counts"]
+    assert lisi.get(agents_url, {"q": "smoke-review-bot"}).data["results"]
+
+    TeamMember.objects.update_or_create(
+        team=team,
+        user=wangwu_user,
+        defaults={"role": TeamMember.ROLE_ACCEPTOR},
+    )
+    response = wangwu.patch(
+        f"{agents_url}{agent_row['id']}/", {"note": "验收人可改"}, format="json"
+    )
+    assert response.status_code == 200, (response.status_code, response.data)
+    response = zhangsan.post(
+        f"{agents_url}{agent_row['id']}/preview/",
+        {"message": "你好"},
+        format="json",
+    )
+    assert response.status_code == 200 and response.data["ok"] is True, response.data
+    response = zhangsan.get(agents_url)
+    assert response.status_code == 200, response.data
+    assert any(
+        row["slug"] == "smoke-review-bot" for row in response.data["results"]
+    ), response.data
+    assert response.data["can_manage"] is True
+    assert response.data["providers"] and response.data["kinds"]
+    assert "api_key_cipher" not in response.data["results"][0]
+    assert lisi.get(agents_url).data["can_manage"] is False
+
+    # 自定义 Prompt 会拼进系统提示词（硬规则不可被覆盖）
+    from apps.ai_review.orchestrator import _system_prompt
+
+    merged = _system_prompt(stored)
+    assert "重点检查团队归属校验与空数据分支" in merged
+    assert "只评审本次变更新增或修改的行" in merged
+    checks.append("智能体平台：角色权限 / 密钥加密 / 草稿与发布 / 收藏筛选 / 预览")
+
+    # 默认值预填 + 环境变量 Key 兜底（不联网，只校验客户端构造）
+    response = zhangsan.get(agents_url)
+    preset = response.data["presets"]["deepseek"]
+    assert preset["base_url"] == "https://api.deepseek.com", preset
+    assert "deepseek-flash" in preset["models"], preset
+
+    from django.test import override_settings
+
+    from apps.agents.service import build_provider
+
+    probe = Agent(
+        id=0,
+        team=team,
+        name="环境变量探测",
+        slug="probe",
+        provider="deepseek",
+        model="deepseek-flash",
+    )
+    with override_settings(AI_API_KEY="sk-env-fallback"):
+        provider = build_provider(probe)
+        assert provider.api_key == "sk-env-fallback"
+        assert provider.base_url == "https://api.deepseek.com", provider.base_url
+        assert provider.model == "deepseek-flash"
+    checks.append("智能体平台：厂商预设自动带出 / 环境变量 Key 兜底")
+
+    run4 = trigger_review(
+        ai_set, trigger="manual", force=True, agent_id=agent_row["id"]
+    )
+    assert run4.status == AIReviewRun.STATUS_DONE, run4.error
+    assert run4.agent_id == agent_row["id"], run4.agent_id
+    checks.append("Agent 接入：评审按所选 Agent 执行并记录归属")
+
+    # 接口：GET 汇总 / POST 触发 / 非评审角色 403
+    ai_url = code + f"change-sets/{ai_set.id}/ai-review/"
+    response = zhangsan.get(ai_url)
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["latest"]["id"] == run4.id, response.data["latest"]
+    assert response.data["latest"]["agent"] == agent_row["id"]
+    assert response.data["stale"] is False, response.data["stale"]
+    assert response.data["comments"]["total"] == 2, response.data["comments"]
+    assert response.data["config"]["ready"] is True, response.data["config"]
+    assert any(
+        item["id"] == agent_row["id"] for item in response.data["agents"]
+    ), response.data["agents"]
+    response = lisi.post(ai_url, {"force": True}, format="json")
+    assert response.status_code == 403, (response.status_code, response.data)
+    response = zhangsan.post(
+        ai_url,
+        {"focus": "只再看空数据分支", "agent_id": agent_row["id"]},
+        format="json",
+    )
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["triggered"]["trigger"] == AIReviewRun.TRIGGER_MANUAL
+    assert response.data["triggered"]["focus"] == "只再看空数据分支"
+    assert response.data["triggered"]["agent"] == agent_row["id"]
+    summary = review_summary(ai_set)
+    assert summary["comments"]["total"] == 2, summary["comments"]
+    checks.append("AICR：接口触发 / 汇总面板 / 角色校验")
+
+    # 复评默认关闭：head 变化只刷新汇总并标记过期，不自动重跑
+    from apps.ai_review.service import config_auto_refresh, enqueue_refresh
+
+    assert config_auto_refresh() is False, "AI_REVIEW_AUTO_REFRESH 默认必须关闭"
+    before_runs = AIReviewRun.objects.filter(change_set=ai_set).count()
+    previous_head = ai_set.head_sha
+    ai_set.head_sha = "f" * 40
+    ai_set.save(update_fields=["head_sha", "updated_at"])
+    assert ai_set.head_sha != previous_head
+    assert enqueue_refresh(ai_set) is None
+    after_runs = AIReviewRun.objects.filter(change_set=ai_set).count()
+    assert after_runs == before_runs, (before_runs, after_runs)
+    assert review_summary(ai_set)["stale"] is True
+    checks.append("AICR：复评默认关闭，head 变化不自动重跑、汇总标记过期")
+
+    # 非待验收阶段不评：把需求单打回开发后应明确拒绝
+    response = move(zhangsan, base, ai_story["id"], "accept_reject", version,
+                    remark="AI 评审发现空数据分支未实现")
+    assert response.status_code in (201, 400, 409), (response.status_code, response.data)
+    if response.status_code == 201:
+        from apps.common.exceptions import ApiError
+
+        try:
+            trigger_review(ai_set, trigger=AIReviewRun.TRIGGER_MANUAL, force=True)
+        except ApiError as exc:
+            assert exc.code == "REVIEW_NOT_ACTIVE", exc.code
+        else:
+            raise AssertionError("离开待验收后仍能触发 AI 评审")
+    checks.append("AICR：离开待验收后拒绝评审")
+
+    # 清理烟测创建的智能体，并把团队原来的默认智能体还原
+    SmokeAgent.objects.filter(team=team, slug__startswith="smoke-").delete()
+    if previous_default_id:
+        SmokeAgent.objects.filter(id=previous_default_id).update(is_default=True)
+
+    # 合并提交的统计：git show 对 merge 默认无输出，必须按第一父提交算
+    from apps.code import git_ops
+
+    merge_repo = tempfile.mkdtemp(prefix="collab-smoke-merge-")
+    git_run(merge_repo, "init", "-b", "main")
+    git_run(merge_repo, "config", "user.name", "smoke")
+    git_run(merge_repo, "config", "user.email", "smoke@example.com")
+    _Path(merge_repo, "a.txt").write_text("base\n", encoding="utf-8")
+    git_run(merge_repo, "add", ".")
+    git_run(merge_repo, "commit", "-m", "feat: 基线")
+    git_run(merge_repo, "checkout", "-b", "feat/merge-me")
+    _Path(merge_repo, "b.txt").write_text("branch\n", encoding="utf-8")
+    git_run(merge_repo, "add", ".")
+    git_run(merge_repo, "commit", "-m", "feat: 分支改动")
+    git_run(merge_repo, "checkout", "main")
+    _Path(merge_repo, "c.txt").write_text("main\n", encoding="utf-8")
+    git_run(merge_repo, "add", ".")
+    git_run(merge_repo, "commit", "-m", "feat: 主线改动")
+    git_run(merge_repo, "merge", "--no-ff", "feat/merge-me", "-m", "merge: 合并 feat/merge-me")
+    merge_sha = git_out(merge_repo, "rev-parse", "HEAD")
+    stat = git_ops.commit_stat(merge_repo, merge_sha)
+    assert stat["files_changed"] >= 1 and stat["additions"] >= 1, stat
+    merge_files = git_ops.commit_files(merge_repo, merge_sha)
+    assert any(item["path"] == "b.txt" for item in merge_files), merge_files
+    assert git_ops.commit_patch(merge_repo, merge_sha, "b.txt").strip()
+
+    response = zhangsan.get(
+        code + "graph/",
+        {"project_id": sync_project_id, "branch": "feature/smoke-1"},
+    )
+    assert response.status_code == 200, response.data
+    assert response.data["base_nodes"], "基线树应返回提交"
+    assert response.data["base_nodes"][0]["additions"] >= 1, response.data["base_nodes"][0]
+    checks.append("合并提交统计：按第一父提交算增删/文件/diff；基线树带统计")
+
     response = zhangsan.delete(code + f"projects/{sync_project_id}/")
     assert response.status_code == 204, (response.status_code, response.data)
     Project.objects.filter(team=team, slug="GATE").delete()
+    Project.objects.filter(team=team, slug="AI-REVIEW").delete()
 
     print(f"演示库已重置并跑通 {len(checks)} 组检查：")
     for index, name in enumerate(checks, 1):
