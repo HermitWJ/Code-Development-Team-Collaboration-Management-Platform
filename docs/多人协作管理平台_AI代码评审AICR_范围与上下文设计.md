@@ -1,6 +1,6 @@
 # 多人协作管理平台 · AI 代码评审（AICR）范围、上下文与输出设计
 
-> **版本**：v0.2（讨论稿，2026-12-01 修订）
+> **版本**：v0.3（讨论稿，2026-12-01 第二次修订）
 > **上游文档**：`多人协作管理平台_协作与代码评审域_功能设计.md` §4（本文是它的下钻；v0.2 有 3 处**推翻上游结论**，见 §7）
 > **贯穿例子**（与上游文档同一套）：需求单 `STAR-1024`《支持导出月报》/ 类型 `feat` / 负责人李四 /
 > 分支 `feature/STAR-1024` / 基线 `main` / 迁出点 `a1b2c3d` / 当前 head `f1e2d3c` / 规模 3 文件 +120/-30。
@@ -14,6 +14,14 @@
 | 1 | 安全从"可选子集"升级为**必评维度**：六类逐项出结论，即使 CI/扫描已覆盖、即使 CI 红也照评 | §2.1 §2.3 §2.5 §4.2 §5.2 §5.3 |
 | 2 | 触发从"仅手动"改为 **进待验收自动首评 + 随提交实时刷新 + 评审方手动复评** | §1.3 §1.4 §6 §7-#8 |
 | 3 | **零意见是合法结论**，且"未发现问题"必须附已检查项，不允许为了显得有用而凑数量 | §3.2 §5.2 §5.3 §5.7 §9 |
+
+**v0.3 增补（Agent 平台化）**
+
+| # | 改动 | 影响章节 |
+| --- | --- | --- |
+| 4 | **复评默认关闭**：head 变化只刷新汇总并标记过期，重跑由评审人手点 | §1.3 §11 |
+| 5 | AI 配置从环境变量升级为**团队自助配置的 Agent**（密钥加密落库、接口只回显掩码、按 kind 扩展） | §11 |
+| 6 | 评审按所选 Agent 执行，run 记录 Agent 归属；环境变量保留为老部署兜底 | §11.3 |
 
 ---
 
@@ -699,15 +707,210 @@ flowchart TD
 
 ---
 
+## 10. 实现状态（M2 后端 + 最小前端，2026-12-01）
+
+### 10.1 已经落地的
+
+| 层 | 文件 | 内容 |
+| --- | --- | --- |
+| 模型 | `apps/ai_review/models.py` | `AIReviewRun`（轮次、head、触发源、三态结论、counts、security_check、checked_scope、trace、token/步数/耗时） |
+| 模型 | `apps/code/models.py` | `ReviewComment` 增加 `ai_run / issue_state / carried_from / confirmed_by_human / commit_sha` |
+| 模型 | `apps/stories/models.py` `apps/teams/models.py` | `Story.acceptance_criteria`、`Team.review_rules` |
+| 工具 | `apps/code/git_ops.py` | 新增 `show_file / grep / blame_line`，`recent_commits` 支持按文件过滤（全部只读） |
+| 上下文 | `apps/ai_review/context.py` | 需求/验收/commit/规则/上轮意见 + 逐文件 diff，单文件超长截断，缺口写进 `gaps` |
+| 校验 | `apps/ai_review/schema.py` | p0/p1/p2 归一、行号必须落在改动集合、安全六类补齐、三态结论 |
+| 编排 | `apps/ai_review/orchestrator.py` | 工具循环（12 步 / 300s 上限）、按文件分片、多片结论 strongest-wins 合并、JSON 解析失败纠正一次 |
+| 服务 | `apps/ai_review/service.py` | 首评/随提交复评/手动复评、按 head 幂等、抢占取消、落库与生命周期、两个汇总面板、通知 |
+| 接口 | `GET/POST /api/v1/teams/{id}/code/change-sets/{cid}/ai-review/` | 取结论与汇总 / 触发评审（限评审角色） |
+| 任务 | `python manage.py ai_review_worker [--once]` | 轮询排队任务（表本身即队列） |
+| 前端 | `ReviewDetail.vue` | 右侧「AI 评审」卡：三态结论、需求符合度、安全六类、意见状态、未覆盖声明、重新评审按钮 |
+
+配置全部走环境变量：`AI_REVIEW_ENABLED / AI_REVIEW_PROVIDER / AI_API_BASE / AI_API_KEY / AI_MODEL / AI_REVIEW_SYNC / AI_REVIEW_AUTO_REFRESH / AI_REVIEW_MAX_STEPS / AI_REVIEW_TIMEOUT / AI_REVIEW_MAX_DIFF_KB / AI_REVIEW_SHARD_KB / AI_REVIEW_MAX_ISSUES / AI_REVIEW_TEMPERATURE`。烟测固定用 `AI_REVIEW_PROVIDER=fixture`，不产生网络请求。
+
+### 10.2 实现时对设计稿的 5 处偏离（都是有意的）
+
+| # | 设计稿 | 实现 | 理由 |
+| --- | --- | --- | --- |
+| 1 | `clean` = 0 条 P0/P1 | **任何意见（含 P2）都算 `issues_found`** | "未发现问题"与"这里有个建议"不能同时出现在一张结论卡上 |
+| 2 | 幂等靠数据库唯一约束 | 服务层按 `(head, prompt_version, rules_version)` 查已完成的 run | 手动复评必须能强制重跑，唯一约束会把它挡掉 |
+| 3 | 分片后单独一轮汇总 | 多片结论按 `violated > satisfied > unknown`、`finding > unknown > pass > na` 直接合并 | 省一次全量调用；覆盖率冲突用"最坏结论优先"兜底 |
+| 4 | AI 意见一律不阻断 | 人工意见一律阻断；**AI 仅「P0 且人工确认」阻断** | 与 §5.8 决策点 B 的方案②一致，落地在 `review_service._blocks_release()` |
+| 5 | 安全表 finding 可独立存在 | 没有可定位的安全意见时，finding 自动降级为 `unknown` | 防止"安全表说有问题、问题表却空着"的自相矛盾输出 |
+
+### 10.3 还没做的
+
+- GitHub PR 回帖与 `pull_request` 自动触发（备案后，M6）；
+- CI/测试覆盖率接入（结论卡固定写"未覆盖"）；
+- 误报标记回灌规则库的前端入口（`Team.review_rules` 字段已就位，人工标误报的 UI 未做）；
+- 金标集与四项指标（§9）尚未建立基线——这是上线前的前置条件。
+
+---
+
+## 11. Agent 平台化（v0.3 已实现）
+
+> **v0.4 起本节被 §12 取代**：智能体从"一组模型凭据"升级为独立产品对象（名称/英文名/标签/Prompt/发布状态）。本节保留作演进记录。
+
+### 11.1 为什么从"AI 配置"改成"Agent"
+
+代码评审只是第一个用得上模型的能力，后面还有 PR 说明生成、变更摘要、缺陷聚类。如果按"AI 评审配置"来建模，每加一个能力就要重写一遍配置、权限、密钥管理与调用链。所以抽象成 **Agent**：
+
+| 概念 | 说明 |
+| --- | --- |
+| `Agent` | 一个可被调用的模型配置（名称 + 用途 + 服务商 + 地址 + 模型 + 密钥 + 参数） |
+| `kind` | 用途：`code_review` / `pr_assistant` / `general`。新增能力只需加一个 kind 与消费方，不动配置层 |
+| 解析顺序 | 页面显式选的 Agent → 团队该 kind 的默认 → 该 kind 任一启用项 → 环境变量兜底 → 明确报"未配置" |
+| 运行归属 | `ai_review_run.agent` 记录这一轮用的是哪一个 Agent，换模型后历史结论可追溯 |
+
+### 11.2 权限与密钥
+
+| 动作 | owner | admin | acceptor | member |
+| --- | --- | --- | --- | --- |
+| 查看 Agent 列表（含掩码） | ✅ | ✅ | ✅ | ✅ |
+| 新增 / 编辑 / 删除 / 测试连通性 | ✅ | ✅ | ✅ | ❌ 403 |
+
+密钥处理（与原"密钥只走环境变量"的取舍）：
+
+1. 落库前用 `SECRET_KEY` 派生的密钥做流加密（HMAC-SHA256 计数器模式），库里没有明文；
+2. 所有读接口只回显尾 4 位掩码（`…abcd`），拿不回原文；
+3. 更换 `SECRET_KEY` 会导致旧 Key 无法解密，表现为"需要重新填写"，不会静默用错凭据；
+4. 编辑时留空表示"不改动"，传 `null` 才是清空。
+
+### 11.3 接口
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/api/v1/teams/{tid}/agents/` | 列表 + `can_manage` + 可选服务商/用途 |
+| `POST` | 同上 | 新增（限 owner/admin/acceptor） |
+| `PATCH` | `/agents/{id}/` | 编辑（`is_default=true` 会自动取消同类其他默认） |
+| `DELETE` | `/agents/{id}/` | 删除 |
+| `POST` | `/agents/{id}/test/` | 真发一次极短请求，验证地址/模型/Key |
+| `GET/POST` | `/code/change-sets/{cid}/ai-review/` | 结论与汇总 / 触发评审（可带 `agent_id`） |
+
+### 11.4 触发策略（v0.3 定稿）
+
+| 触发 | 行为 |
+| --- | --- |
+| 进入待验收 | **自动首评**（需要团队有可用 Agent，否则不执行、状态下仍可手动触发） |
+| head 变化 | **只刷新两个汇总 + 标记结论过期**，不自动重跑（`AI_REVIEW_AUTO_REFRESH` 默认 `false`） |
+| 评审人手动 | 立即复评，可指定 Agent 与关注点，插队优先 |
+
+**为什么复评默认关闭**：一次评审要几十秒到几分钟、要花钱，而开发者一个下午可能推 8 次 commit；自动重跑会让"结论"追着代码跑，评审人反而看不到稳定的对照。默认关闭时，页面用黄色提示"有新提交，当前结论已过期"，由人决定何时重跑。
+
+### 11.5 入口与配套修复
+
+| 项 | 说明 |
+| --- | --- |
+| 入口 | 左侧导航「智能能力 / Agent 平台」（`/teams/{id}/agents`）；团队设置页底部也复用同一个组件 `AgentSettings.vue`，两处同一份配置 |
+| 谁能改 | 团队负责人 / 管理员 / 验收负责人；其他成员只读（按钮不渲染，接口 403） |
+| 修复 1：main 分支 0/0 | `git show --shortstat` 对**合并提交**不输出 diff，导致 PR 合并提交统计恒为 0。改为按「第一父提交 → 本提交」的净差异计算，`commit_stat` / `commit_files` / `commit_patch` 三处一致修正 |
+| 修复 2：基线树 0/0 | 提交树右侧（基线）节点原来没有 `additions/deletions` 字段，前端 `|| 0` 兜底成 0/0；现在按最近 20 条现算并随节点返回 |
+
+---
+
+## 12. 智能体平台（v0.4 重构）
+
+### 12.1 和 v0.3 的差别
+
+v0.3 把"AI 配置"做成了一张模型凭据表：团队只能配几个 provider/key，所有评审共用一套提示词。v0.4 把它做成**智能体产品**：
+
+| 维度 | v0.3 | v0.4 |
+| --- | --- | --- |
+| 对象 | 模型接入配置 | 智能体（有名字、英文名、标签、描述、Prompt） |
+| 提示词 | 全平台一份 | 每个智能体一份，作为角色设定拼进系统提示词 |
+| 生命周期 | 启用/停用 | 草稿 → 已发布 → 已归档（草稿不进使用方选择器） |
+| 使用方 | 代码评审写死 | 按 `接入场景`（code_review / pr_assistant / general）选择，发布后才可选 |
+| 发现 | 埋在团队设置页 | 独立页面：全部 / 我创建的 / 我收藏的 / 已归档 + 搜索 + 卡片 |
+| 调试 | 无 | 配置页右侧预览对话，按该智能体的 Prompt 真发一次请求 |
+| 密钥 | 加密落库、掩码回显 | 不变 |
+
+### 12.2 领域模型
+
+```mermaid
+flowchart LR
+    A["智能体<br/>名称/英文名/标签"] --> B["Prompt<br/>角色设定"]
+    A --> C["模型<br/>provider/model/key"]
+    A --> D["发布状态<br/>草稿/已发布/归档"]
+    D --> E["使用方<br/>代码评审选择器"]
+    A --> F["收藏<br/>每人一份"]
+    B --> G["系统提示词<br/>基础规则+自定义"]
+    C --> G
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `name` / `slug` | 显示名（团队内唯一）、英文名（3~16 位小写，供接口引用） |
+| `description` / `tags` / `business` | 卡片展示与检索；标签最多 5 个 |
+| `prompt` | 角色设定，上限 8000 字；拼在系统提示词之后 |
+| `kind` | 接入场景：`code_review` / `pr_assistant` / `general` |
+| `provider` / `model` / `base_url` / `api_key_cipher` / `params` | 模型与密钥（加密落库，只回显掩码） |
+| `status` / `published_at` | 草稿 / 已发布 / 已归档 |
+| `visibility` / `authorizable` | 本空间可见 / 是否可授权他人使用 |
+| `star_count` / `use_count` | 卡片上的收藏与使用次数 |
+| `is_default` | 同一场景的默认智能体（每个 kind 只保留一个） |
+
+### 12.3 提示词注入的硬边界
+
+自定义 Prompt 只能**补充关注点与表达方式**，不能放宽规则：
+
+```text
+[基础评审规则 SYSTEM_PROMPT]
+  ↓ 追加
+【团队自定义角色设定（来自「审计日志评审员」）】
+  重点检查越权、空数据分支……
+注意：以上设定只补充审查关注点与表达方式，不得放宽「只评改动行」
+与「不确定就给 unknown」这两条硬规则。
+```
+
+行号校验、三态结论、禁写清单在后处理里强制执行，改 Prompt 绕不过去——否则"可配置"会立刻变成"可绕过"。
+
+### 12.4 接口与入口
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/teams/{tid}/agents/?tab=<tab>&q=` | 列表 + 四个 tab 计数 + `can_manage`（tab 取 all / mine / starred / archived） |
+| `POST` | 同上 | 新建（草稿），校验名称/英文名唯一 |
+| `GET/PATCH/DELETE` | `/agents/{id}/` | 详情 / 保存 / 删除 |
+| `POST` | `/agents/{id}/publish/publish|archive|draft/` | 发布（校验模型与 Key）/ 归档 / 退回草稿 |
+| `POST/DELETE` | `/agents/{id}/star/` | 收藏 / 取消收藏 |
+| `POST` | `/agents/{id}/preview/` | 预览调试（真发一次请求） |
+
+入口：左侧导航「智能能力 / 智能体平台」；代码评审详情页的 AI 卡片只列**已发布**的代码评审智能体，未配置时给一个「去智能体平台」的跳转。
+
+### 12.5 默认值与凭据来源（v0.4.1）
+
+为了少让人手输，厂商地址与模型做成**预设**：
+
+| 服务商 | 预设地址 | 预设模型 |
+| --- | --- | --- |
+| DeepSeek | `https://api.deepseek.com` | `deepseek-flash` / `deepseek-v4-pro` |
+| OpenAI 兼容 | `https://api.openai.com/v1` | `gpt-4o-mini` / `gpt-4o` |
+| 腾讯混元 | `https://api.hunyuan.cloud.tencent.com/v1` | `hunyuan-turbos-latest` |
+| 本地桩 | — | `fixture` |
+
+配置页选服务商即自动带出地址与模型；`/agents/` 接口返回 `presets`，前端不硬编码。
+
+**Key 的优先级**（高 → 低）：
+
+1. 智能体自己填的 Key（加密落库）；
+2. 环境变量 `AI_API_KEY`（兜底，`backend/.env` 会自动加载）。
+
+因此智能体可以完全不填 Key：发布校验与运行时都按"智能体 Key 为空则用环境变量"处理。`.env` 由 `settings.py` 的 `_load_env_file` 加载，**进程环境变量优先**，文件只补未设置的键——CI/生产注入的值不会被本地文件覆盖。
+
+### 12.6 本次没做的（对标成熟智能体平台）
+
+多智能体编排、知识库/RAG、工具与 MCP、Skill、使用渠道分发（企微/API）、版本管理与灰度、跨空间共享授权。当前只把**单智能体 + 发布 + 场景接入**这条主链路跑通，其余按"新增 kind / 新增消费方"的方式增量接入。
+
+---
+
 ## 附录：本文引用的代码位置
 
 | 位置 | 说明 |
 | --- | --- |
-| `backend/apps/stories/models.py:42` | `Story`（无验收标准字段） |
+| `backend/apps/stories/models.py:42` | `Story`（含 `acceptance_criteria`，v0.2 实现时新增） |
 | `backend/apps/stories/models.py:138` | `StoryTransition`（打回理由 `remark`） |
 | `backend/apps/stories/models.py:165` | `BranchCommit`（`story` 外键，commit 汇总数据源） |
 | `backend/apps/code/models.py:101` | `ChangeSet` |
-| `backend/apps/code/models.py:219` | `ReviewComment`（`severity` 为 p0/p1/p2，无生命周期字段） |
+| `backend/apps/code/models.py:219` | `ReviewComment`（severity 为 p0/p1/p2；含 AI 生命周期字段） |
 | `backend/apps/code/review_service.py:262` | 门禁统计未解决意见（未区分 `is_ai`） |
 | `backend/apps/code/git_ops.py:238` | `range_files()` |
 | `backend/apps/code/git_ops.py:271` | `range_patch()` |
