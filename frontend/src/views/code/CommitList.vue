@@ -40,10 +40,19 @@ const graph = ref({
   status: 'pending',
   synced_at: '',
   truncated: false,
+  baseline: { sha: '', short_sha: '', source: 'live', outdated: false, pending_count: 0, merged_count: 0 },
+  baseline_candidates: [],
 })
 const graphLoading = ref(false)
 const view = ref('graph')
 const selectedSha = ref('')
+
+// 基线：默认跟随实时 merge-base；也可手动指定 main 上的某个提交
+const baselineMode = ref('auto')
+const manualBase = ref('')
+
+const baseline = computed(() => graph.value.baseline || {})
+const baselineCandidates = computed(() => graph.value.baseline_candidates || [])
 
 // 右侧基线树：从镜像仓库预览 main 最新提交（与左侧开发分支树颜色区分）
 const mainNodes = ref([])
@@ -103,20 +112,30 @@ async function loadGraph() {
       status: 'pending',
       synced_at: '',
       truncated: false,
+      baseline: { sha: '', short_sha: '', source: 'live', outdated: false, pending_count: 0, merged_count: 0 },
+      baseline_candidates: [],
     }
     return
   }
   graphLoading.value = true
   try {
-    graph.value = await codeApi.graph(teamId.value, {
+    const params = {
       project_id: project.currentProjectId,
       branch: filters.value.branch,
-    })
+    }
+    if (baselineMode.value === 'manual' && manualBase.value) {
+      params.base_sha = manualBase.value
+    }
+    graph.value = await codeApi.graph(teamId.value, params)
   } catch (err) {
     error.value = err.message
   } finally {
     graphLoading.value = false
   }
+}
+
+function onBaselineChange() {
+  loadGraph()
 }
 
 async function loadMainTree() {
@@ -344,11 +363,35 @@ async function syncFromLocal() {
       </div>
 
       <template v-else>
-        <div v-if="currentBranch" class="branch-meta">
-          <span class="u-label">基线 {{ currentBranch.base_branch }}</span>
-          <span class="u-label">
-            迁出点 <span class="u-mono">{{ currentBranch.fork_short_sha || '—' }}</span>
+        <div class="baseline-bar">
+          <span class="u-label">基线</span>
+          <select v-model="baselineMode" class="underline-select baseline-select" @change="onBaselineChange">
+            <option value="auto">自动 · 跟随最新 {{ currentBranch?.base_branch || graph.base_branch || 'main' }}</option>
+            <option value="manual">手动指定基线提交</option>
+          </select>
+          <select
+            v-if="baselineMode === 'manual'"
+            v-model="manualBase"
+            class="underline-select baseline-select"
+            @change="onBaselineChange"
+          >
+            <option value="">从 {{ graph.base_branch || 'main' }} 的近期提交中选一条</option>
+            <option v-for="item in baselineCandidates" :key="item.sha" :value="item.sha">
+              {{ item.short_sha }} · {{ item.title }}
+            </option>
+          </select>
+          <span class="u-label baseline-sha">
+            当前 <span class="u-mono">{{ baseline.short_sha || '—' }}</span>
+            · {{ baseline.source === 'manual' ? '手动' : baseline.source === 'store' ? '库内快照' : '实时' }}
           </span>
+          <span class="u-label">
+            待合入 <span class="u-num pending">{{ baseline.pending_count || 0 }}</span>
+            · 已合入 <span class="u-num merged">{{ baseline.merged_count || 0 }}</span>
+          </span>
+          <span v-if="baseline.outdated" class="u-label warn">库内迁出点已过期，建议点「立即同步」</span>
+        </div>
+
+        <div v-if="currentBranch" class="branch-meta">
           <span class="u-label">
             HEAD <span class="u-mono">{{ currentBranch.head_short_sha || '—' }}</span>
           </span>
@@ -366,9 +409,11 @@ async function syncFromLocal() {
             <div class="tree-panel__head">
               <span class="u-label tree-panel__title">
                 <i class="tree-panel__dot tree-panel__dot--branch"></i>
-                {{ filters.branch }} · 该需求的提交
+                {{ filters.branch }} · 相对基线的提交
               </span>
-              <span class="u-label">{{ graph.nodes.length }} commit</span>
+              <span class="u-label">
+                {{ graph.nodes.length }} 条 · 待合入 {{ baseline.pending_count || 0 }}
+              </span>
             </div>
             <GitGraph
               :nodes="graph.nodes"
@@ -543,6 +588,19 @@ async function syncFromLocal() {
   border-top: 1px solid var(--line-hair);
 }
 .graph-hint { margin-top: var(--space-3); font-size: var(--fs-label); }
+.baseline-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line-hair);
+}
+.baseline-select { width: auto; min-width: 200px; max-width: 320px; }
+.baseline-sha { color: var(--ink-3); }
+.pending { color: var(--status-pending-accept); font-weight: 600; }
+.merged { color: var(--status-released); font-weight: 600; }
+.warn { color: var(--signal-warn); }
 .tree-panels {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

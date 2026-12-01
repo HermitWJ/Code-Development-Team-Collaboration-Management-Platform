@@ -25,6 +25,8 @@ export const codeApi = {
     request(`/teams/${teamId}/code/sync-branch/`, { method: 'POST', data }),
   branches: (teamId, params) =>
     request(`/teams/${teamId}/code/branches/`, { params }),
+  storyBranches: (teamId, params) =>
+    request(`/teams/${teamId}/code/story-branches/`, { params }),
   graph: (teamId, params) =>
     request(`/teams/${teamId}/code/graph/`, { params }),
   commitDiff: (teamId, sha, projectId) =>
