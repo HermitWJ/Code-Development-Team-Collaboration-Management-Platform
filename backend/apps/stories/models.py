@@ -44,6 +44,7 @@ class Story(models.Model):
     STATUS_DEVELOPING = "developing"
     STATUS_PENDING_TEST = "pending_test"
     STATUS_PENDING_ACCEPT = "pending_accept"
+    STATUS_ACCEPTED = "accepted"
     STATUS_RELEASED = "released"
     STATUS_CANCELLED = "cancelled"
     STATUS_SUSPENDED = "suspended"
@@ -52,6 +53,7 @@ class Story(models.Model):
         (STATUS_DEVELOPING, "开发中"),
         (STATUS_PENDING_TEST, "待测试"),
         (STATUS_PENDING_ACCEPT, "待验收"),
+        (STATUS_ACCEPTED, "验收通过"),
         (STATUS_RELEASED, "已发布"),
         (STATUS_CANCELLED, "已取消"),
         (STATUS_SUSPENDED, "已挂起"),
