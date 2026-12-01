@@ -98,7 +98,7 @@ function viewCommits(row) {
   <div class="page">
     <div class="page__head">
       <div>
-        <nav class="u-label page__crumb">协作平台 / 团队与项目管理 / 项目管理</nav>
+        <nav class="u-label page__crumb">协作平台 / 项目管理</nav>
         <h1 class="display">项目管理</h1>
         <p class="u-muted page__lead">
           一个团队下可以有多个项目；每个项目绑定自己的代码仓库与基线分支，全站数据按当前项目隔离。

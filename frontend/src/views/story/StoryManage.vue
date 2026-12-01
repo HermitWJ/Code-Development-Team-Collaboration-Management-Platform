@@ -149,7 +149,7 @@ async function removeStory(row) {
     <div v-if="!project.currentProjectId" class="state-block">
       <div class="state-block__title">还没有选择项目</div>
       <div class="state-block__desc">
-        需求单按项目隔离，请先在顶部下拉选择项目，或到「团队与项目管理 / 项目管理」创建。
+        需求单按项目隔离，请先在顶部下拉选择项目，或到「项目管理」创建。
       </div>
     </div>
 

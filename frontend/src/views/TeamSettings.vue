@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import TeamFormModal from '../components/TeamFormModal.vue'
 import { teamApi } from '../api/team'
 import { ASSIGNABLE_ROLES, ROLE_LABELS } from '../config/constants'
 import { useTeamStore } from '../stores/team'
@@ -22,15 +23,37 @@ const canOpenRepo = computed(() =>
   /^https?:\/\//i.test(settingsForm.value.git_repo_url || '')
 )
 
-const createForm = ref({ name: '', slug: '', git_repo_url: '' })
-const createError = ref('')
-const createBusy = ref(false)
 const settingsForm = ref({ name: '', git_repo_url: '' })
 const settingsBusy = ref(false)
 const keyword = ref('')
 const candidates = ref([])
 const roleToAdd = ref('member')
 const busyId = ref(null)
+
+// 新建 / 编辑团队走弹窗，页面只保留概览与成员管理
+const modalOpen = ref(false)
+const editingTeam = ref(null)
+
+function openCreate() {
+  editingTeam.value = null
+  modalOpen.value = true
+}
+
+function openEdit() {
+  editingTeam.value = current.value
+  modalOpen.value = true
+}
+
+async function onTeamCreated(created) {
+  await team.loadTeams()
+  await team.switchTeam(created.id, { reload: false })
+  router.push({ name: 'team-settings', params: { teamId: created.id } })
+}
+
+async function onTeamSaved() {
+  await team.loadTeams()
+  fillSettings()
+}
 
 function fillSettings() {
   settingsForm.value = {
@@ -48,60 +71,9 @@ async function refreshAll() {
 onMounted(refreshAll)
 watch(() => team.epoch, refreshAll)
 
-async function createTeam() {
-  createError.value = ''
-  if (!createForm.value.name.trim() || !createForm.value.slug.trim()) {
-    createError.value = '请填写团队名与单号前缀'
-    return
-  }
-  createBusy.value = true
-  try {
-    const created = await teamApi.create({
-      name: createForm.value.name.trim(),
-      slug: createForm.value.slug.trim().toUpperCase(),
-      git_repo_url: createForm.value.git_repo_url.trim(),
-    })
-    createForm.value = { name: '', slug: '', git_repo_url: '' }
-    await team.loadTeams()
-    await team.switchTeam(created.id, { reload: false })
-    router.push({ name: 'team-settings', params: { teamId: created.id } })
-    toast.notify(`已创建团队 ${created.name}`)
-  } catch (err) {
-    createError.value = err.message
-  } finally {
-    createBusy.value = false
-  }
-}
-
 async function switchTo(row) {
   await team.switchTeam(row.id, { reload: false })
   router.push({ name: 'team-settings', params: { teamId: row.id } })
-}
-
-async function saveSettings() {
-  if (!settingsForm.value.name.trim()) {
-    toast.notify('团队名不能为空', { tone: 'error' })
-    return
-  }
-  settingsBusy.value = true
-  try {
-    await teamApi.update(teamId.value, {
-      name: settingsForm.value.name.trim(),
-      git_repo_url: settingsForm.value.git_repo_url.trim(),
-    })
-    await team.loadTeams()
-    fillSettings()
-    toast.notify('团队设置已保存')
-  } catch (err) {
-    toast.notify(err.message, { tone: 'error' })
-  } finally {
-    settingsBusy.value = false
-  }
-}
-
-async function unbindRepo() {
-  settingsForm.value.git_repo_url = ''
-  await saveSettings()
 }
 
 async function deleteTeam(row) {
@@ -190,13 +162,14 @@ async function removeMember(row) {
   <div class="page">
     <div class="page__head">
       <div>
-        <nav class="u-label page__crumb">协作平台 / 团队与项目管理 / 团队设置</nav>
-        <h1 class="display">团队与项目管理</h1>
-        <p class="u-muted page__lead">绑定 Git 仓库，创建、切换、删除团队，管理成员与验收负责人。</p>
+        <nav class="u-label page__crumb">协作平台 / 团队管理 / 团队设置</nav>
+        <h1 class="display">团队管理</h1>
+        <p class="u-muted page__lead">创建、切换、删除团队，管理成员与验收负责人。</p>
       </div>
       <div class="page__head-right">
         <span class="u-label">当前团队</span>
         <span class="page__team">{{ current?.name || '—' }}</span>
+        <button class="btn btn--primary btn--sm" @click="openCreate">＋ 新建团队</button>
       </div>
     </div>
     <div class="page__rule"></div>
@@ -238,29 +211,12 @@ async function removeMember(row) {
             </div>
           </div>
         </div>
-        <div v-else class="field__hint">还没有团队，用下面表单创建第一个。</div>
+        <div v-else class="field__hint">还没有团队，用右上角「新建团队」创建第一个。</div>
 
         <div class="subform">
-          <div class="field__label">新建团队</div>
-          <div class="subform__grid">
-            <input v-model="createForm.name" class="underline-input" placeholder="团队名" />
-            <input
-              v-model="createForm.slug"
-              class="underline-input u-mono"
-              placeholder="前缀 STAR"
-              maxlength="16"
-            />
+          <div class="field__hint">
+            团队前缀用于需求单发号；创建者自动成为团队 owner，成员在下方统一管理。
           </div>
-          <input
-            v-model="createForm.git_repo_url"
-            class="underline-input"
-            placeholder="Git 仓库地址（可选，https://… 或 git@…）"
-          />
-          <div v-if="createError" class="field__error">{{ createError }}</div>
-          <button class="btn btn--primary btn--sm" :disabled="createBusy" @click="createTeam">
-            {{ createBusy ? '创建中…' : '＋ 创建团队' }}
-          </button>
-          <div class="field__hint">前缀创建后不可修改；创建者自动成为团队 owner。</div>
         </div>
       </section>
 
@@ -273,11 +229,7 @@ async function removeMember(row) {
         <template v-if="current">
           <div class="field">
             <label class="field__label">团队名</label>
-            <input
-              v-model="settingsForm.name"
-              class="underline-input"
-              :disabled="!canManage"
-            />
+            <div class="meta-grid__value">{{ current.name }}</div>
           </div>
           <div class="meta-grid">
             <div>
@@ -288,6 +240,16 @@ async function removeMember(row) {
               <div class="meta-grid__key">我的角色</div>
               <div class="meta-grid__value">
                 {{ ROLE_LABELS[team.myRole] || team.myRole || '—' }}
+              </div>
+            </div>
+          </div>
+          <div class="meta-grid">
+            <div class="meta-grid__full">
+              <div class="meta-grid__key">团队默认仓库</div>
+              <div class="meta-grid__value">
+                <a v-if="canOpenRepo" :href="current.git_repo_url" target="_blank" rel="noopener"
+                  class="u-mono">{{ current.git_repo_url }} ↗</a>
+                <span v-else class="u-mono u-muted">{{ current.git_repo_url || '未绑定' }}</span>
               </div>
             </div>
           </div>
@@ -306,13 +268,8 @@ async function removeMember(row) {
           </div>
 
           <div class="card__actions">
-            <button
-              v-if="canManage"
-              class="btn btn--primary btn--sm"
-              :disabled="settingsBusy"
-              @click="saveSettings"
-            >
-              {{ settingsBusy ? '保存中…' : '保存团队名' }}
+            <button v-if="canManage" class="btn btn--primary btn--sm" @click="openEdit">
+              编辑团队信息
             </button>
           </div>
 
@@ -401,6 +358,15 @@ async function removeMember(row) {
       </template>
       <div v-else class="field__hint">选择团队后可管理成员。</div>
     </section>
+
+    <TeamFormModal
+      v-if="modalOpen"
+      :team-id="teamId"
+      :team="editingTeam"
+      @close="modalOpen = false"
+      @created="onTeamCreated"
+      @saved="onTeamSaved"
+    />
   </div>
 </template>
 

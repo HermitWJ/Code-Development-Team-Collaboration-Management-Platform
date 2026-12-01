@@ -153,7 +153,7 @@ const mineSegments = computed(() =>
     <div v-else-if="!project.currentProjectId" class="state-block">
       <div class="state-block__title">还没有选择项目</div>
       <div class="state-block__desc">
-        看板按当前项目隔离。请在顶部下拉选择项目，或到「团队与项目管理 / 项目管理」创建。
+        看板按当前项目隔离。请在顶部下拉选择项目，或到「项目管理」创建。
       </div>
       <button
         class="btn btn--primary"

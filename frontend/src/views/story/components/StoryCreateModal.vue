@@ -128,7 +128,7 @@ async function submit() {
                 {{ item.name }} ({{ item.slug }}) · {{ item.main_branch }}
               </option>
             </select>
-            <div class="field__hint">默认当前项目；项目在「团队与项目管理 / 项目管理」维护</div>
+            <div class="field__hint">默认当前项目；项目在「项目管理」维护</div>
           </div>
 
           <div class="field">
