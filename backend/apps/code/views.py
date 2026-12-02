@@ -35,7 +35,7 @@ from apps.teams.serializers import validate_repo_url
 MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
 GRAPH_NODE_LIMIT = 500
 # 基线树只给最近 N 条现算统计：每条一次 git 调用，全量算会让接口变慢
-GRAPH_BASE_STATS_LIMIT = 20
+GRAPH_BASE_STATS_LIMIT = 50
 PREVIEW_LIMIT = 50
 # 自动同步节流：项目 id -> 上次自动同步时间戳（进程内即可，丢了最多多同步一次）
 _AUTO_SYNC_AT = {}
@@ -228,9 +228,10 @@ class CodeGraphView(TeamContextMixin, APIView):
             # 右树与左树同源：都取同一个镜像里的最新基线提交，避免两边对不上
             base_rows = git_ops.recent_commits(repo, base_branch, limit=50)
             # 基线树也要带统计，否则整列显示 +0/0；只对最近 20 条现算，控制请求耗时
+            # recent_commits 是"时间正序"（老→新），要取**最后** N 条才是最近的提交
             base_stats = {
                 item["sha"]: git_ops.commit_stat(repo, item["sha"])
-                for item in base_rows[:GRAPH_BASE_STATS_LIMIT]
+                for item in base_rows[-GRAPH_BASE_STATS_LIMIT:]
             }
             base_nodes = [
                 {
