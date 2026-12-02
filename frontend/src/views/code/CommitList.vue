@@ -416,6 +416,9 @@ async function syncFromLocal() {
               </span>
               <span class="u-label">
                 {{ graph.nodes.length }} 条 · 待合入 {{ baseline.pending_count || 0 }}
+                <template v-if="baseline.hidden_merged">
+                  · 已合入 {{ baseline.hidden_merged }} 条已移出
+                </template>
               </span>
             </div>
             <GitGraph
