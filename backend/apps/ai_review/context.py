@@ -115,10 +115,13 @@ def build_rules_block(team):
     return {"text": text[:2000], "version": digest}
 
 
-def build_diff_block(change_set, repo):
-    """本次变更的文件清单 + 逐文件 patch（单文件超长截断并标注）。"""
+def build_diff_block(change_set, repo, base_sha=None):
+    """本次变更的文件清单 + 逐文件 patch（单文件超长截断并标注）。
+
+    传入 base_sha 时只算 base..head 的增量：上次评审过的 commit 不重复评。
+    """
     head = change_set.head_sha
-    base = change_set.fork_point_sha
+    base = base_sha or change_set.fork_point_sha
     if repo is None or not head or not base:
         return [], {}, 0, ["镜像仓库不可用或变更集缺少 head/迁出点，无法读取 diff"]
     files = git_ops.range_files(repo, base, head)
@@ -168,14 +171,21 @@ def build_previous_block(change_set):
     return items
 
 
-def build_context(change_set):
+def build_context(change_set, base_sha=None):
     story_block = build_story_block(change_set)
     repo = git_ops.mirror_if_ready(change_set.project)
-    files, patches, diff_bytes, diff_notes = build_diff_block(change_set, repo)
+    files, patches, diff_bytes, diff_notes = build_diff_block(
+        change_set, repo, base_sha=base_sha
+    )
     rules = build_rules_block(change_set.project.team)
     gaps = list(story_block["gaps"]) + diff_notes
+    if base_sha and base_sha != change_set.fork_point_sha:
+        diff_notes = list(diff_notes) + [
+            f"本轮只看增量 {base_sha[:10]}..{change_set.head_sha[:10]}（上次评审之后的提交）"
+        ]
     return {
         "change_set": change_set,
+        "base_sha": base_sha or change_set.fork_point_sha,
         "repo": repo,
         "story": story_block["story"],
         "acceptance": story_block["acceptance"],

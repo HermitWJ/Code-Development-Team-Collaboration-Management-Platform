@@ -163,10 +163,23 @@ AI_REVIEW_AUTO_REFRESH = os.environ.get(
     "AI_REVIEW_AUTO_REFRESH", "false"
 ).lower() in ("1", "true", "yes")
 AI_REVIEW_MAX_STEPS = int(os.environ.get("AI_REVIEW_MAX_STEPS", "12"))
-AI_REVIEW_TIMEOUT = int(os.environ.get("AI_REVIEW_TIMEOUT", "300"))
+# 整轮时限：手动触发已改为后台执行，这里可以放宽；单轮仍受单片时限约束
+AI_REVIEW_TIMEOUT = int(os.environ.get("AI_REVIEW_TIMEOUT", "600"))
 AI_REVIEW_MAX_CONTEXT_KB = int(os.environ.get("AI_REVIEW_MAX_CONTEXT_KB", "60"))
 AI_REVIEW_MAX_DIFF_KB = int(os.environ.get("AI_REVIEW_MAX_DIFF_KB", "40"))
 AI_REVIEW_SHARD_KB = int(os.environ.get("AI_REVIEW_SHARD_KB", "8"))
+# 分片并行度：片之间互不依赖，串行只会白白拖长等待
+AI_REVIEW_SHARD_WORKERS = int(os.environ.get("AI_REVIEW_SHARD_WORKERS", "3"))
+# 一次最多逐文件评审多少个文件，超出的按改动量取前 N 并在结论里声明
+AI_REVIEW_MAX_FILES = int(os.environ.get("AI_REVIEW_MAX_FILES", "20"))
+# 快速档：只评改动最大的 N 个文件、单次调用、不跑工具循环
+AI_REVIEW_QUICK_FILES = int(os.environ.get("AI_REVIEW_QUICK_FILES", "6"))
+# 快速档单次请求的 diff 上限（KB），超出部分不评并在结论里声明
+AI_REVIEW_QUICK_KB = int(os.environ.get("AI_REVIEW_QUICK_KB", "96"))
+# 深入档：单个文件、工具循环最多几步
+AI_REVIEW_DEEP_STEPS = int(os.environ.get("AI_REVIEW_DEEP_STEPS", "5"))
+# 单轮 token 预算：到顶即停并保留已完成部分
+AI_REVIEW_TOKEN_BUDGET = int(os.environ.get("AI_REVIEW_TOKEN_BUDGET", "60000"))
 AI_REVIEW_MAX_ISSUES = int(os.environ.get("AI_REVIEW_MAX_ISSUES", "8"))
 AI_REVIEW_MAX_FILE_LINES = int(os.environ.get("AI_REVIEW_MAX_FILE_LINES", "200"))
 AI_REVIEW_MAX_FILE_READS = int(os.environ.get("AI_REVIEW_MAX_FILE_READS", "6"))

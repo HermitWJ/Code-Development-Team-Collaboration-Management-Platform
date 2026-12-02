@@ -57,6 +57,13 @@ class AIReviewRun(models.Model):
     )
     # 手动复评时可以附带一句关注点，进 prompt，不进结果
     focus = models.CharField(max_length=200, blank=True, default="")
+    # 评审档位：fast = 一次调用、只评少量高风险文件；deep = 指定文件 + 工具循环
+    MODE_FAST = "fast"
+    MODE_DEEP = "deep"
+    MODE_CHOICES = [(MODE_FAST, "快速"), (MODE_DEEP, "深入")]
+    mode = models.CharField(max_length=8, choices=MODE_CHOICES, default=MODE_FAST)
+    # deep 模式要看的文件；fast 模式留空表示按改动量自动取
+    target_paths = models.JSONField(default=list, blank=True)
     status = models.CharField(
         max_length=16, choices=STATUS_CHOICES, default=STATUS_QUEUED
     )
@@ -90,6 +97,17 @@ class AIReviewRun(models.Model):
     steps = models.PositiveSmallIntegerField(default=0)
     tokens = models.PositiveIntegerField(default=0)
     duration_ms = models.PositiveIntegerField(default=0)
+    # 本轮 diff 的基线：上一次已评审的 head（增量）或迁出点（首评）
+    base_sha = models.CharField(max_length=64, blank=True, default="")
+    # 人工关注点：证据不足、不参与结论，只交给评审人确认
+    open_questions = models.JSONField(default=list, blank=True)
+    # 维度矩阵：安全/可靠性/契约/需求/冗余各自的 pass|finding|unknown
+    dimensions = models.JSONField(default=list, blank=True)
+    # 已排除：模型提出但被工具否证的疑点，不占"待人工确认"
+    dismissed = models.JSONField(default=list, blank=True)
+    # 进度：排队 0，运行中按阶段推进，结束后固定 100
+    progress = models.PositiveSmallIntegerField(default=0)
+    progress_text = models.CharField(max_length=64, blank=True, default="")
     # 每步的工具、参数摘要与结果长度，出问题能回放
     trace = models.JSONField(default=list, blank=True)
     error = models.CharField(max_length=500, blank=True, default="")

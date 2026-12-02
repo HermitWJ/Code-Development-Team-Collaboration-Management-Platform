@@ -12,6 +12,9 @@
 4. AI 不自己关单：只标记「还存不存在」，resolved 由人决定。
 """
 
+import threading
+
+from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
@@ -70,6 +73,31 @@ def _rules_version(change_set):
     return build_rules_block(change_set.project.team)["version"]
 
 
+def incremental_base(change_set):
+    """本轮 diff 的基线：上次已完成的 head（可增量），否则迁出点。"""
+    last = (
+        change_set.ai_runs.filter(status=AIReviewRun.STATUS_DONE)
+        .exclude(head_sha="")
+        .order_by("-id")
+        .first()
+    )
+    if (
+        last
+        and last.head_sha
+        and last.head_sha != change_set.head_sha
+        and change_set.fork_point_sha
+    ):
+        try:
+            repo = git_ops.mirror_if_ready(change_set.project)
+        except Exception:  # noqa: BLE001 - 拿不到仓库就退回全量
+            repo = None
+        if repo is not None and git_ops.is_ancestor(
+            repo, last.head_sha, change_set.head_sha
+        ):
+            return last.head_sha
+    return change_set.fork_point_sha
+
+
 def _cancel_active(change_set, reason):
     change_set.ai_runs.filter(
         status__in=AIReviewRun.ACTIVE_STATUSES
@@ -89,6 +117,8 @@ def trigger_review(
     provider=None,
     agent=None,
     agent_id=None,
+    mode=AIReviewRun.MODE_FAST,
+    target_paths=None,
 ):
     """创建一轮评审任务并按配置决定是否同步执行。
 
@@ -142,12 +172,20 @@ def trigger_review(
     last_round = (
         change_set.ai_runs.aggregate(value=Max("round_no")).get("value") or 0
     )
+    base_sha = incremental_base(change_set)
     run = AIReviewRun.objects.create(
         change_set=change_set,
         head_sha=change_set.head_sha,
+        base_sha=base_sha,
         round_no=last_round + 1,
         trigger=trigger,
         focus=(focus or "")[:200],
+        mode=(
+            AIReviewRun.MODE_DEEP
+            if mode == AIReviewRun.MODE_DEEP
+            else AIReviewRun.MODE_FAST
+        ),
+        target_paths=[str(path)[:300] for path in (target_paths or [])][:20],
         status=AIReviewRun.STATUS_QUEUED,
         prompt_version=prompt_version,
         rules_version=rules_version,
@@ -170,9 +208,33 @@ def trigger_review(
             )
         ),
     )
-    if config.run_inline():
+    # 注入的桩（测试/联调）同步执行，便于断言。
+    # 真实调用一律走后台线程：大变更要跑几分钟，不能把 HTTP 请求挂死，
+    # 也不该在状态流转的事务里占着数据库写锁（SQLite 会直接报 database is locked）。
+    # 页面靠轮询读 progress；进程重启由 fail_if_orphaned 收尾。
+    if provider is not None:
         execute_review(run, provider=provider)
+    elif trigger == AIReviewRun.TRIGGER_MANUAL or config.run_inline():
+        transaction.on_commit(lambda: _spawn_background(run.id, provider))
     return run
+
+
+def _spawn_background(run_id, provider=None):
+    """在独立线程里跑一轮评审；异常不外抛，失败由 run 自身记录。"""
+
+    def _run():
+        try:
+            run = AIReviewRun.objects.get(id=run_id)
+        except AIReviewRun.DoesNotExist:
+            return
+        try:
+            execute_review(run, provider=provider)
+        except Exception:  # noqa: BLE001 - 后台线程不能把异常抛给调用方
+            pass
+
+    threading.Thread(
+        target=_run, daemon=True, name=f"ai-review-{run_id}"
+    ).start()
 
 
 def enqueue_first_review(change_set):
@@ -214,14 +276,38 @@ def config_auto_refresh():
     return bool(getattr(settings, "AI_REVIEW_AUTO_REFRESH", True))
 
 
+def _set_progress(run, percent, text):
+    """写进度：只动这两列，避免把别的字段写回旧值。"""
+    percent = max(0, min(99, int(percent)))
+    text = (text or "")[:64]
+    if run.progress == percent and run.progress_text == text:
+        return
+    AIReviewRun.objects.filter(id=run.id).update(
+        progress=percent, progress_text=text
+    )
+    run.progress = percent
+    run.progress_text = text
+
+
 def execute_review(run, provider=None):
     """执行一轮评审：读上下文 → agent 循环 → 校验 → 落库。
 
     失败保持 run 的失败态与原因，绝不落半份意见。
     """
-    run.status = AIReviewRun.STATUS_RUNNING
-    run.started_at = timezone.now()
-    run.save(update_fields=["status", "started_at"])
+    # 抢占式启动：只有把 queued 改成 running 的那一方真正执行，
+    # 防止后台线程与 worker 同时领到同一轮任务
+    claimed = AIReviewRun.objects.filter(
+        id=run.id, status=AIReviewRun.STATUS_QUEUED
+    ).update(
+        status=AIReviewRun.STATUS_RUNNING,
+        started_at=timezone.now(),
+        progress=5,
+        progress_text="准备上下文",
+    )
+    if not claimed:
+        run.refresh_from_db()
+        return run
+    run.refresh_from_db()
     client = provider
     if client is None:
         if run.agent_id:
@@ -235,7 +321,15 @@ def execute_review(run, provider=None):
             except providers.ProviderError as exc:
                 return _fail(run, str(exc))
     try:
-        outcome = orchestrator.review(run.change_set, provider=client, agent=run.agent)
+        outcome = orchestrator.review(
+            run.change_set,
+            provider=client,
+            agent=run.agent,
+            on_progress=lambda percent, text: _set_progress(run, percent, text),
+            mode=run.mode,
+            target_paths=run.target_paths,
+            base_sha=run.base_sha or None,
+        )
     except orchestrator.ReviewError as exc:
         return _fail(run, str(exc))
     except providers.ProviderError as exc:
@@ -250,8 +344,14 @@ def execute_review(run, provider=None):
 def _fail(run, message):
     run.status = AIReviewRun.STATUS_FAILED
     run.error = (message or "")[:500]
+    run.progress = 100
+    run.progress_text = "评审失败"
     run.finished_at = timezone.now()
-    run.save(update_fields=["status", "error", "finished_at"])
+    run.save(
+        update_fields=[
+            "status", "error", "progress", "progress_text", "finished_at",
+        ]
+    )
     return run
 
 
@@ -331,6 +431,7 @@ def _persist(run, outcome):
             target.severity = issue["severity"]
             target.body = render_body(issue)
             target.ai_run = run
+            target.confidence = issue.get("confidence") or "verified"
             target.save(
                 update_fields=[
                     "issue_state",
@@ -338,6 +439,7 @@ def _persist(run, outcome):
                     "severity",
                     "body",
                     "ai_run",
+                    "confidence",
                     "updated_at",
                 ]
             )
@@ -352,14 +454,34 @@ def _persist(run, outcome):
             is_ai=True,
             issue_state="new",
             ai_run=run,
+            confidence=issue.get("confidence") or "verified",
             commit_sha=_blame(change_set, issue),
         )
         created += 1
 
     stale = 0
+    carried = 0
+    try:
+        repo = git_ops.mirror_if_ready(change_set.project)
+    except Exception:  # noqa: BLE001 - 拿不到仓库就一律标过期
+        repo = None
+    head_sha = change_set.head_sha
     for row in previous:
         if row.id in matched or row.id in fixed_ids:
             continue
+        # 增量评审不会覆盖旧 diff：若该行在 head 上仍由同一提交引入，说明代码没动，意见仍存在
+        if repo and row.commit_sha and row.line_no:
+            try:
+                current = git_ops.blame_line(
+                    repo, head_sha, row.file_path, row.line_no
+                )
+            except Exception:  # noqa: BLE001 - 读不到就当过期
+                current = ""
+            if current and current == row.commit_sha:
+                row.issue_state = "persisting"
+                row.save(update_fields=["issue_state", "updated_at"])
+                carried += 1
+                continue
         row.issue_state = "stale"
         row.save(update_fields=["issue_state", "updated_at"])
         stale += 1
@@ -376,7 +498,7 @@ def _persist(run, outcome):
     counts.update(
         {
             "new": created,
-            "persisting": len(matched),
+            "persisting": len(matched) + carried,
             "fixed": fixed,
             "stale": stale,
         }
@@ -393,7 +515,12 @@ def _persist(run, outcome):
     run.steps = outcome.get("steps") or 0
     run.duration_ms = outcome.get("duration_ms") or 0
     run.rules_version = outcome.get("rules_version") or run.rules_version
+    run.open_questions = (result.get("open_questions") or [])[:20]
+    run.dimensions = result.get("dimensions") or []
+    run.dismissed = result.get("dismissed") or []
     run.status = AIReviewRun.STATUS_DONE
+    run.progress = 100
+    run.progress_text = "已完成"
     run.finished_at = timezone.now()
     run.save()
     _notify_done(run)
@@ -449,6 +576,30 @@ def run_pending(limit=5):
         execute_review(run)
         done += 1
     return done
+
+
+def fail_if_orphaned(run):
+    """运行态超过「超时 + 2 分钟」还没结束，判定执行已中断。
+
+    典型场景：进程被重启/杀掉，后台线程没了，run 会永远停在 running。
+    由读接口顺手收尾，页面就不会一直转圈。
+    """
+    if run is None or run.status != AIReviewRun.STATUS_RUNNING:
+        return run
+    started = run.started_at or run.created_at
+    if (timezone.now() - started).total_seconds() <= config.timeout_seconds() + 120:
+        return run
+    run.status = AIReviewRun.STATUS_FAILED
+    run.error = "执行中断（服务重启或超时），请重新评审"
+    run.progress = 100
+    run.progress_text = "已中断"
+    run.finished_at = timezone.now()
+    run.save(
+        update_fields=[
+            "status", "error", "progress", "progress_text", "finished_at",
+        ]
+    )
+    return run
 
 
 def latest_run(change_set):
