@@ -462,6 +462,55 @@ def list_shas(repo, spec):
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
+def rev_list(repo, spec, exclude=None):
+    """一个 rev-list 调用；exclude 非空时追加 --not <ref>，避免拉基线全史。"""
+    git = git_binary()
+    args = [git, "-C", str(repo), "rev-list", spec]
+    if exclude:
+        args += ["--not", exclude]
+    result = _run(args, timeout=GIT_TIMEOUT)
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def log_stats(repo, ref, limit=50):
+    """一次 git log 拿多条提交的增删与文件数。
+
+    原来逐条 `commit_stat` 是 2 次子进程/条（parent + diff），50 条要 100 次，
+    提交树因此要等好几秒；这里合成 1 次。合并提交没有 numstat，由调用方补算。
+    """
+    git = git_binary()
+    result = _run(
+        [
+            git, "-C", str(repo), "log", f"-n{max(1, int(limit))}",
+            "--numstat", "--format=%x01%H", ref,
+        ],
+        timeout=GIT_TIMEOUT,
+    )
+    if result.returncode != 0:
+        return {}
+    stats = {}
+    current = None
+    for raw in result.stdout.splitlines():
+        if raw.startswith("\x01"):
+            current = raw[1:].strip()
+            stats[current] = {"additions": 0, "deletions": 0, "files_changed": 0}
+            continue
+        if not current or not raw.strip():
+            continue
+        parts = raw.split("\t")
+        if len(parts) < 3:
+            continue
+        row = stats[current]
+        if parts[0].isdigit():
+            row["additions"] += int(parts[0])
+        if parts[1].isdigit():
+            row["deletions"] += int(parts[1])
+        row["files_changed"] += 1
+    return stats
+
+
 def cherry_status(repo, upstream, head):
     """按 patch 等价性判断 head 上哪些提交已经合进 upstream。
 

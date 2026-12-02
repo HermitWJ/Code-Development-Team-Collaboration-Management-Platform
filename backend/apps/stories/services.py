@@ -390,17 +390,20 @@ def build_branch_summary(story):
         if repo is not None:
             live_fork = git_ops.merge_base(repo, base, story.branch_name)
             status = git_ops.cherry_status(repo, base, story.branch_name)
-            upstream = set(git_ops.list_shas(repo, base))
-            pending = set(
-                git_ops.list_shas(repo, f"{live_fork}..{story.branch_name}")
-                if live_fork
-                else []
-            )
-            keep = {
-                sha
-                for sha in pending
-                if not status.get(sha) and sha not in upstream
-            }
+            if status:
+                # 不在 cherry 结果里 = 已经在基线历史中，同样不算"相对基线新增"
+                keep = {sha for sha, merged in status.items() if not merged}
+            else:
+                pending = set(
+                    git_ops.rev_list(
+                        repo,
+                        f"{live_fork}..{story.branch_name}",
+                        exclude=base,
+                    )
+                    if live_fork
+                    else []
+                )
+                keep = pending
             rows = [row for row in rows if row.sha in keep]
     authors = sorted({row.author for row in rows if row.author})
     latest = max((row.committed_at for row in rows if row.committed_at), default=None)
