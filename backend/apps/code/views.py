@@ -19,6 +19,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from django.core.cache import cache
 from rest_framework.views import APIView
 
 from apps.code import git_ops
@@ -35,7 +36,9 @@ from apps.teams.serializers import validate_repo_url
 MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
 GRAPH_NODE_LIMIT = 500
 # 基线树只给最近 N 条现算统计：每条一次 git 调用，全量算会让接口变慢
-GRAPH_BASE_STATS_LIMIT = 50
+GRAPH_BASE_STATS_LIMIT = 30
+# 提交树读接口的短缓存（秒）：够挡住连续刷新，又不至于看到过期数据
+GRAPH_CACHE_SECONDS = 15
 PREVIEW_LIMIT = 50
 # 自动同步节流：项目 id -> 上次自动同步时间戳（进程内即可，丢了最多多同步一次）
 _AUTO_SYNC_AT = {}
@@ -125,8 +128,18 @@ class CodeGraphView(TeamContextMixin, APIView):
 
         repo = git_ops.mirror_if_ready(project)
         # 分支不在镜像里（历史演示分支等）时按无仓库处理，回退到库里的快照
-        if repo is not None and not git_ops.rev_parse(repo, branch):
-            repo = None
+        head_marker = ""
+        if repo is not None:
+            head_marker = git_ops.rev_parse(repo, branch)
+            if not head_marker:
+                repo = None
+        # 短缓存：key 带上 head，提交一变立刻失效
+        cache_key = (
+            f"graph:{project.id}:{branch}:{base_branch}:{manual_base}:{head_marker}"
+        )
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return Response(cached)
         if repo is not None:
             live_fork = git_ops.merge_base(repo, base_branch, branch) or stored_fork
             source = "live"
@@ -150,12 +163,23 @@ class CodeGraphView(TeamContextMixin, APIView):
                 if rows
                 else {}
             )
-            upstream_shas = (
-                set(git_ops.list_shas(repo, base_branch)) if rows else set()
-            )
+            # git cherry 会列出「head 有、upstream 没有」的提交：
+            # 出现在结果里且符号为 '-' = 已合入；根本不在结果里 = 已在基线历史中，同样算已合入
+            pending_by_sha = None
+            if rows and not merged_map:
+                # cherry 不可用时退回一次范围查询，避免把全部提交判成已合入
+                pending_by_sha = set(
+                    git_ops.rev_list(
+                        repo, f"{baseline_sha}..{branch}", exclude=base_branch
+                    )
+                )
 
             def _is_merged(sha):
-                return bool(merged_map.get(sha)) or sha in upstream_shas
+                if pending_by_sha is not None:
+                    return sha not in pending_by_sha
+                if sha in merged_map:
+                    return bool(merged_map[sha])
+                return True
             head = git_ops.rev_parse(repo, branch) or (
                 rows[-1]["sha"] if rows else ""
             )
@@ -183,7 +207,20 @@ class CodeGraphView(TeamContextMixin, APIView):
                 for item in rows
                 if item["sha"] not in stats or not _has_stat(stats[item["sha"]])
             ][:120]
-            git_stats = {sha: git_ops.commit_stat(repo, sha) for sha in missing}
+            # 缺统计的提交：一次 git log 全拿，合并提交再单独补算
+            git_stats = (
+                git_ops.log_stats(repo, branch, limit=max(1, len(rows)))
+                if missing
+                else {}
+            )
+            merge_rows = {
+                item["sha"]: item for item in rows
+            }
+            for sha in missing:
+                stat = git_stats.get(sha) or {}
+                parents = (merge_rows.get(sha) or {}).get("parents") or []
+                if not stat.get("files_changed") and len(parents) > 1:
+                    git_stats[sha] = git_ops.commit_stat(repo, sha)
             nodes = []
             for row in rows[:GRAPH_NODE_LIMIT]:
                 meta = stats.get(row["sha"])
@@ -255,11 +292,18 @@ class CodeGraphView(TeamContextMixin, APIView):
             # 右树与左树同源：都取同一个镜像里的最新基线提交，避免两边对不上
             base_rows = git_ops.recent_commits(repo, base_branch, limit=50)
             # 基线树也要带统计，否则整列显示 +0/0；只对最近 20 条现算，控制请求耗时
-            # recent_commits 是"时间正序"（老→新），要取**最后** N 条才是最近的提交
-            base_stats = {
-                item["sha"]: git_ops.commit_stat(repo, item["sha"])
-                for item in base_rows[-GRAPH_BASE_STATS_LIMIT:]
-            }
+            # recent_commits 是"时间正序"（老→新），取最后 N 条才是最近的提交。
+            # 统计用一次 git log --numstat 拿全，合并提交没有 numstat 再补算。
+            recent_base = base_rows[-GRAPH_BASE_STATS_LIMIT:]
+            base_stats = git_ops.log_stats(
+                repo, base_branch, limit=GRAPH_BASE_STATS_LIMIT
+            )
+            for item in recent_base:
+                stat = base_stats.get(item["sha"]) or {}
+                if not stat.get("files_changed") and len(item.get("parents") or []) > 1:
+                    base_stats[item["sha"]] = git_ops.commit_stat(
+                        repo, item["sha"]
+                    )
             base_nodes = [
                 {
                     "sha": item["sha"],
@@ -321,30 +365,31 @@ class CodeGraphView(TeamContextMixin, APIView):
             base_nodes = []
             base_head = ""
 
-        return Response(
-            {
-                "branch": branch,
-                "base_branch": base_branch,
-                "baseline": baseline,
-                "baseline_candidates": candidates,
-                "base_nodes": base_nodes,
-                "base_head": base_head,
-                "fork_point": baseline["sha"],
-                "head": head,
-                "status": (
-                    branch_row.last_sync_status
-                    if branch_row
-                    else CodeBranch.STATUS_PENDING
-                ),
-                "synced_at": (
-                    branch_row.last_synced_at.isoformat()
-                    if branch_row and branch_row.last_synced_at
-                    else ""
-                ),
-                "nodes": nodes,
-                "truncated": len(rows) > GRAPH_NODE_LIMIT,
-            }
-        )
+        payload = {
+            "branch": branch,
+            "base_branch": base_branch,
+            "baseline": baseline,
+            "baseline_candidates": candidates,
+            "base_nodes": base_nodes,
+            "base_head": base_head,
+            "fork_point": baseline["sha"],
+            "head": head,
+            "status": (
+                branch_row.last_sync_status
+                if branch_row
+                else CodeBranch.STATUS_PENDING
+            ),
+            "synced_at": (
+                branch_row.last_synced_at.isoformat()
+                if branch_row and branch_row.last_synced_at
+                else ""
+            ),
+            "nodes": nodes,
+            "truncated": len(rows) > GRAPH_NODE_LIMIT,
+        }
+        # 读接口短缓存：提交树是 git 子进程 + 统计，重复打开不该每次重算
+        cache.set(cache_key, payload, GRAPH_CACHE_SECONDS)
+        return Response(payload)
 
 
 class CodeStoryBranchView(TeamContextMixin, APIView):
