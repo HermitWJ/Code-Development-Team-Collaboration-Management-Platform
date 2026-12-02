@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { reviewApi } from '../../api/review'
@@ -81,7 +81,10 @@ const acceptBlocked = computed(
 const ai = ref(null)
 const aiBusy = ref(false)
 const aiOpen = ref(true)
+const aiQuestionsOpen = ref(false)
+const aiDismissedOpen = ref(false)
 const selectedAgentId = ref(0)
+const deepPath = ref('')
 const AI_VERDICT_LABELS = {
   issues_found: '发现问题',
   clean: '未发现问题',
@@ -94,10 +97,55 @@ const AI_SECURITY_LABELS = {
   unknown: '无法判断',
 }
 const COVERAGE_LABELS = { satisfied: '满足', violated: '不满足', unknown: '无法判断' }
+const CHECK_LABELS = { pass: '通过', finding: '有问题', unknown: '无法判断' }
 
 const aiLatest = computed(() => ai.value?.latest || null)
 const aiConfig = computed(() => ai.value?.config || {})
+const aiError = ref('')
 const aiAgents = computed(() => ai.value?.agents || [])
+const dims = computed(() => aiLatest.value?.dimensions || [])
+const dimOpen = ref({})
+const dimFindings = computed(() =>
+  dims.value.reduce((total, row) => total + (row.findings || 0), 0)
+)
+const headline = computed(() => {
+  if (!dims.value.length) return ''
+  if (dimFindings.value) return `发现 ${dimFindings.value} 个确定问题`
+  const known = dims.value.filter((row) => row.status === 'pass').length
+  const unknown = dims.value.length - known
+  if (!known) return '本轮没有可判断的维度'
+  return `未发现确定问题（${known} 个维度已核查${unknown ? `，${unknown} 个缺信息` : ''}）`
+})
+function toggleDim(key) {
+  dimOpen.value = { ...dimOpen.value, [key]: !dimOpen.value[key] }
+}
+// 排队/运行中时显示进度条并轮询，避免"一直卡在排队中"却看不到变化
+const aiProgress = computed(() => {
+  const value = Number(aiLatest.value?.progress ?? 0)
+  return Math.max(0, Math.min(100, value))
+})
+const aiRunning = computed(() =>
+  ['queued', 'running'].includes(aiLatest.value?.status || '')
+)
+let aiTimer = null
+
+function stopAiPoll() {
+  if (aiTimer) {
+    clearInterval(aiTimer)
+    aiTimer = null
+  }
+}
+
+function startAiPoll() {
+  if (aiTimer) return
+  aiTimer = setInterval(async () => {
+    await loadAi()
+    if (!aiRunning.value) stopAiPoll()
+  }, 2500)
+}
+
+watch(aiRunning, (value) => (value ? startAiPoll() : stopAiPoll()))
+onBeforeUnmount(stopAiPoll)
 const aiStates = computed(
   () => ai.value?.comments?.states || { new: 0, persisting: 0, fixed: 0, stale: 0 }
 )
@@ -114,6 +162,7 @@ function coverageLabel(status) {
 
 async function loadAi() {
   if (!teamId.value || !changeSetId.value) return
+  aiError.value = ''
   try {
     const data = await reviewApi.aiReview(teamId.value, changeSetId.value)
     ai.value = data
@@ -123,21 +172,36 @@ async function loadAi() {
       selectedAgentId.value = preferred.id
     }
   } catch (err) {
-    // AI 面板失败不影响评审主流程，静默隐藏即可
+    // 请求失败 ≠ AI 不可用：把真实原因显示出来，别误导成"未配置"
     ai.value = null
+    aiError.value = /401|认证|token/i.test(err.message || '')
+      ? '登录已过期，请重新登录后再试'
+      : `AI 面板加载失败：${err.message || '未知错误'}`
   }
 }
 
-async function triggerAi() {
+async function triggerAi(mode = 'fast') {
   if (aiBusy.value) return
+  if (mode === 'deep' && !deepPath.value) {
+    toast.notify('先选一个文件再深入评审', { tone: 'error' })
+    return
+  }
   aiBusy.value = true
   try {
+    const payload = {
+      force: true,
+      mode,
+      agent_id: selectedAgentId.value || undefined,
+    }
+    if (mode === 'deep') payload.paths = [deepPath.value]
     ai.value = await reviewApi.triggerAiReview(
       teamId.value,
       changeSetId.value,
-      { force: true, agent_id: selectedAgentId.value || undefined }
+      payload
     )
-    toast.notify('已触发 AI 评审', { tone: 'success' })
+    toast.notify(mode === 'deep' ? '已提交深入评审' : '已提交快速评审', {
+      tone: 'success',
+    })
     if (ai.value?.latest?.status === 'failed') {
       toast.notify(ai.value.latest.error || 'AI 评审失败', { tone: 'error' })
     }
@@ -198,6 +262,7 @@ const rounds = computed(() => {
 
 async function load() {
   if (!teamId.value || !changeSetId.value) return
+  await team.ensureRole(teamId.value)
   loading.value = true
   try {
     detail.value = await reviewApi.detail(teamId.value, changeSetId.value)
@@ -784,7 +849,13 @@ function openCommit(row) {
               </span>
             </div>
 
-            <div v-if="!aiConfig.ready" class="u-muted empty-tip">
+            <div v-if="aiError" class="u-muted empty-tip">
+              {{ aiError }}
+              <button class="btn btn--quiet btn--sm ai-agent__link" @click="loadAi">
+                重试
+              </button>
+            </div>
+            <div v-else-if="!aiConfig.ready" class="u-muted empty-tip">
               {{ aiConfig.reason || 'AI 评审不可用' }}
               <button
                 class="btn btn--quiet btn--sm ai-agent__link"
@@ -797,13 +868,32 @@ function openCommit(row) {
             <template v-if="aiLatest">
               <div class="ai-head" :data-verdict="aiLatest.verdict">
                 <span class="ai-verdict">
-                  {{ AI_VERDICT_LABELS[aiLatest.verdict] || '—' }}
+                  {{ headline || AI_VERDICT_LABELS[aiLatest.verdict] || '—' }}
                 </span>
                 <span class="u-label">
                   P0 {{ aiCounts.p0 }} · P1 {{ aiCounts.p1 }} · P2 {{ aiCounts.p2 }}
                 </span>
               </div>
               <p v-if="aiLatest.summary" class="ai-summary">{{ aiLatest.summary }}</p>
+              <p v-if="aiLatest.checked_scope" class="ai-scope">
+                本轮检查：
+                {{ aiLatest.checked_scope.files }}/{{ aiLatest.checked_scope.files_total || aiLatest.checked_scope.files }} 个文件 ·
+                {{ aiLatest.checked_scope.added_lines }} 行新增 ·
+                {{ aiLatest.checked_scope.commits }} 个提交 ·
+                <template v-if="aiLatest.checked_scope.shards">
+                  {{ aiLatest.checked_scope.shards_done ?? aiLatest.checked_scope.shards }}/{{ aiLatest.checked_scope.shards }} 片 ·
+                </template>
+                <template v-else-if="aiLatest.checked_scope.scan">
+                  规则 {{ aiLatest.checked_scope.scan.rules?.findings ?? 0 }} 处 ·
+                  抽样 {{ aiLatest.checked_scope.scan.sampled_files ?? 0 }}/{{ aiLatest.checked_scope.files_total || 0 }} 文件 ·
+                  疑点 {{ aiLatest.checked_scope.scan.suspicions }} · 确认 {{ aiLatest.checked_scope.scan.confirmed }} ·
+                </template>
+                {{ aiLatest.mode === 'deep' ? '深入' : '快速' }} ·
+                {{ aiLatest.steps }} 步 · {{ aiLatest.tokens }} tokens
+                <span v-if="aiLatest.checked_scope.shards_failed" class="ai-scope__bad">
+                  （{{ aiLatest.checked_scope.shards_failed }} 片未完成）
+                </span>
+              </p>
               <p v-if="ai.value?.stale" class="ai-stale">
                 有新提交，当前结论已过期，建议重新评审
               </p>
@@ -811,64 +901,108 @@ function openCommit(row) {
                 评审失败：{{ aiLatest.error }}
               </p>
               <p
-                v-else-if="aiLatest.status !== 'done'"
-                class="u-muted empty-tip"
+                v-else-if="aiLatest.status === 'cancelled'"
+                class="ai-stale"
               >
-                评审{{ aiLatest.status_label }}，稍后刷新查看结果
+                上一轮已取消（{{ aiLatest.error || '任务已过期' }}），点「重新评审」重跑。
+              </p>
+              <div v-if="aiRunning" class="ai-progress">
+                <div class="ai-progress__bar" :style="{ width: `${aiProgress}%` }" />
+                <div class="ai-progress__meta">
+                  <span>{{ aiLatest.progress_text || aiLatest.status_label }}</span>
+                  <span class="u-mono">{{ aiProgress }}%</span>
+                </div>
+              </div>
+              <p v-if="aiRunning && ai.value?.stalled" class="ai-stale">
+                任务已超过预期时间：可能没有启动评审 worker，或执行被重启打断。点「重新评审」会立即执行并返回结果。
               </p>
 
-              <div class="ai-section">
-                <button class="ai-toggle" type="button" @click="aiOpen = !aiOpen">
-                  需求符合度 {{ aiCovered.length }}/{{ (aiLatest.requirement_coverage || []).length }}
-                  <span class="u-muted">{{ aiOpen ? '收起' : '展开' }}</span>
-                </button>
-                <ul v-if="aiOpen && aiLatest.requirement_coverage?.length" class="ai-list">
-                  <li v-for="(row, index) in aiLatest.requirement_coverage" :key="index">
-                    <span class="ai-tag" :data-status="row.status">
-                      {{ coverageLabel(row.status) }}
-                    </span>
-                    <span class="ai-text">{{ row.requirement }}</span>
-                    <span v-if="row.evidence" class="u-mono ai-evidence">
-                      {{ row.evidence }}
-                    </span>
-                    <span v-else-if="row.missing_info" class="ai-evidence ai-evidence--muted">
-                      {{ row.missing_info }}
-                    </span>
-                  </li>
-                </ul>
-                <p
-                  v-else-if="aiOpen"
-                  class="u-muted empty-tip"
+              <p v-if="dims.length" class="ai-dims__headline">{{ headline }}</p>
+              <div v-if="dims.length" class="ai-dims">
+                <div
+                  v-for="row in dims"
+                  :key="row.key"
+                  class="ai-dim"
+                  :data-status="row.status"
                 >
-                  需求单还没有验收标准，AI 无法逐条对照。
-                </p>
-              </div>
+                  <button type="button" class="ai-dim__head" @click="toggleDim(row.key)">
+                    <span class="ai-dim__mark">
+                      {{ row.status === 'pass' ? '✓' : row.status === 'finding' ? '✗' : '?' }}
+                    </span>
+                    <span class="ai-dim__label">{{ row.label }}</span>
+                    <span class="ai-dim__sum u-label">
+                      <template v-if="row.findings">{{ row.findings }} 个问题</template>
+                      <template v-else-if="row.open">{{ row.open }} 待确认</template>
+                      <template v-else>{{ row.note }}</template>
+                      <template v-if="row.dismissed"> · {{ row.dismissed }} 已排除</template>
+                    </span>
+                    <span class="ai-dim__caret">{{ dimOpen[row.key] ? '−' : '+' }}</span>
+                  </button>
 
-              <div v-if="aiLatest.security_check?.length" class="ai-section">
-                <div class="ai-sub">安全检查（六类逐项）</div>
-                <div class="ai-security">
-                  <span
-                    v-for="row in aiLatest.security_check"
-                    :key="row.category"
-                    class="ai-pill"
-                    :data-status="row.status"
-                    :title="row.note || row.name"
-                  >
-                    {{ row.name }} · {{ AI_SECURITY_LABELS[row.status] || row.status }}
-                  </span>
-                </div>
-              </div>
+                  <div v-if="dimOpen[row.key]" class="ai-dim__body">
+                    <div
+                      v-if="row.key === 'security' && (row.checks || []).length"
+                      class="ai-dim__group"
+                    >
+                      <div class="u-label ai-dim__group-title">六类逐项</div>
+                      <div class="ai-checks">
+                        <span
+                          v-for="item in row.checks"
+                          :key="item.category"
+                          class="ai-check"
+                          :data-status="item.status"
+                        >
+                          {{ item.name }} · {{ CHECK_LABELS[item.status] || item.status }}
+                        </span>
+                      </div>
+                    </div>
 
-              <div class="ai-section">
-                <div class="ai-sub">意见汇总</div>
-                <div class="ai-states">
-                  <span>新增 {{ aiStates.new || 0 }}</span>
-                  <span>仍存在 {{ aiStates.persisting || 0 }}</span>
-                  <span>已修复 {{ aiStates.fixed || 0 }}</span>
-                  <span>已过期 {{ aiStates.stale || 0 }}</span>
+                    <div
+                      v-if="row.key === 'requirement' && (row.coverage || []).length"
+                      class="ai-dim__group"
+                    >
+                      <div class="u-label ai-dim__group-title">验收标准</div>
+                      <div
+                        v-for="(item, idx) in row.coverage"
+                        :key="idx"
+                        class="ai-coverage"
+                      >
+                        <span class="ai-coverage__status" :data-status="item.status">
+                          {{ COVERAGE_LABELS[item.status] || item.status }}
+                        </span>
+                        <span>{{ item.requirement }}</span>
+                      </div>
+                    </div>
+
+                    <ul v-if="(row.items || []).length" class="ai-dim__items">
+                      <li
+                        v-for="(it, index) in (row.items || [])"
+                        :key="index"
+                        :data-kind="it.kind"
+                      >
+                        <span class="u-mono ai-dim__loc">{{ it.file_path }}:{{ it.line_no }}</span>
+                        <span v-if="it.severity" class="ai-dim__sev" :data-sev="it.severity">
+                          {{ it.severity.toUpperCase() }}
+                        </span>
+                        <span class="u-label ai-dim__kind">
+                          {{ it.kind === 'finding' ? '意见' : it.kind === 'dismissed' ? '已排除' : '待确认' }}
+                        </span>
+                        <span>{{ it.title }}</span>
+                        <div v-if="it.note" class="u-label ai-dim__note">{{ it.note }}</div>
+                      </li>
+                    </ul>
+
+                    <p
+                      v-if="!((row.items || []).length) && !((row.checks || []).length) && !((row.coverage || []).length)"
+                      class="u-label ai-dim__note"
+                    >
+                      {{ row.note || '本维度没有需要处理的内容' }}
+                    </p>
+                  </div>
                 </div>
-                <p v-if="aiLatest.not_covered?.length" class="ai-not-covered">
-                  未覆盖：{{ aiLatest.not_covered.join('；') }}
+
+                <p v-if="(aiLatest.not_covered || []).length" class="ai-boundary u-label">
+                  本轮边界：{{ aiLatest.not_covered.join('；') }}
                 </p>
               </div>
             </template>
@@ -893,14 +1027,41 @@ function openCommit(row) {
             </p>
 
             <div class="ai-actions">
-              <button
-                class="btn btn--ghost"
-                type="button"
-                :disabled="aiBusy || !canReview || !aiConfig.ready"
-                @click="triggerAi"
-              >
-                {{ aiBusy ? '评审中…' : aiLatest ? '重新评审' : '触发 AI 评审' }}
-              </button>
+              <div class="ai-actions__row">
+                <button
+                  class="btn btn--sm"
+                  type="button"
+                  :disabled="aiBusy || !canReview || !aiConfig.ready"
+                  @click="triggerAi('fast')"
+                >
+                  {{ aiBusy ? '评审中…' : aiLatest ? '重新快速评审' : '快速评审' }}
+                </button>
+                <select
+                  v-model="deepPath"
+                  class="underline-select ai-actions__file"
+                  :disabled="!files.length"
+                  aria-label="选择深入评审的文件"
+                >
+                  <option value="">
+                    {{ files.length ? '选择文件…' : '没有可深入的文件' }}
+                  </option>
+                  <option v-for="row in files" :key="row.path" :value="row.path">
+                    {{ row.path }}
+                  </option>
+                </select>
+                <button
+                  class="btn btn--quiet btn--sm"
+                  type="button"
+                  :disabled="aiBusy || !canReview || !aiConfig.ready || !deepPath"
+                  @click="triggerAi('deep')"
+                >
+                  深入评审
+                </button>
+              </div>
+              <p class="ai-hint">
+                快速评审：本地预筛 → 扫描疑点 → 只对疑点取证，一般 10~20 秒、几分钱；
+                深入评审：对选中的单个文件用工具核查，约 15~30 秒。
+              </p>
             </div>
           </section>
 
@@ -1273,6 +1434,53 @@ function openCommit(row) {
 .ai-head[data-verdict='clean'] .ai-verdict { color: var(--status-released); }
 .ai-head[data-verdict='insufficient_info'] .ai-verdict { color: var(--ink-2); }
 .ai-summary { margin: var(--space-2) 0; font-size: 12px; line-height: 1.7; color: var(--ink-2); }
+.ai-scope { margin: 2px 0 var(--space-2); font-size: 10px; color: var(--ink-3); }
+.ai-scope__bad { color: var(--signal-error); }
+.ai-dims__headline { margin: var(--space-2) 0 4px; font-size: 11px; font-weight: 600; }
+.ai-dims { display: flex; flex-direction: column; gap: 2px; margin-bottom: var(--space-2); }
+.ai-dim__head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 4px; border: 0; background: none; font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.ai-dim__head:hover { background: var(--surface-2, transparent); }
+.ai-dim__mark { font-weight: 700; width: 12px; }
+.ai-dim[data-status='pass'] .ai-dim__mark { color: var(--status-released); }
+.ai-dim[data-status='finding'] .ai-dim__mark { color: var(--signal-error); }
+.ai-dim[data-status='unknown'] .ai-dim__mark { color: var(--ink-3); }
+.ai-dim__label { min-width: 56px; }
+.ai-dim__sum { flex: 1; color: var(--ink-3); }
+.ai-dim__caret { color: var(--ink-3); }
+.ai-dim__items { margin: 0 0 4px 22px; padding: 0; list-style: none; font-size: 11px; line-height: 1.7; }
+.ai-dim__items li { padding: 2px 0; border-left: 2px solid var(--line-hair); padding-left: 6px; }
+.ai-dim__items li[data-kind='dismissed'] { opacity: 0.65; }
+.ai-dim__loc { color: var(--ink-3); margin-right: 4px; }
+.ai-dim__sev { font-size: 10px; margin-right: 4px; }
+.ai-dim__sev[data-sev='p0'] { color: var(--signal-error); }
+.ai-dim__note { color: var(--ink-3); }
+.ai-dim__body { margin: 0 0 6px 22px; }
+.ai-dim__group { margin-bottom: 6px; }
+.ai-dim__group-title { color: var(--ink-3); margin-bottom: 2px; }
+.ai-dim__kind { margin-right: 4px; color: var(--ink-3); }
+.ai-checks { display: flex; flex-wrap: wrap; gap: 4px; }
+.ai-check { font-size: 10px; padding: 1px 5px; border: 1px solid var(--line-hair); }
+.ai-check[data-status='pass'] { color: var(--status-released); }
+.ai-check[data-status='finding'] { color: var(--signal-error); }
+.ai-check[data-status='unknown'] { color: var(--ink-3); border-style: dashed; }
+.ai-coverage { display: flex; gap: 6px; font-size: 11px; line-height: 1.7; }
+.ai-coverage__status { flex: 0 0 auto; color: var(--ink-3); }
+.ai-coverage__status[data-status='satisfied'] { color: var(--status-released); }
+.ai-coverage__status[data-status='violated'] { color: var(--signal-error); }
+.ai-boundary { margin: 4px 0 0; color: var(--ink-3); }
+.ai-matrix__cell { display: flex; align-items: center; gap: 4px; padding: 2px 6px; border: 1px solid var(--line-hair); font-size: 10px; }
+.ai-matrix__mark { font-weight: 700; }
+.ai-matrix__cell[data-status='pass'] .ai-matrix__mark { color: var(--status-released); }
+.ai-matrix__cell[data-status='finding'] .ai-matrix__mark { color: var(--signal-error); }
+.ai-matrix__cell[data-status='unknown'] .ai-matrix__mark { color: var(--ink-3); }
+.ai-matrix__num { color: var(--ink-3); }
+.ai-matrix__note { margin: 0 0 var(--space-2); color: var(--ink-3); }
+.ai-questions { margin: var(--space-2) 0; padding: var(--space-2); border: 1px dashed var(--line-hair); }
+.ai-questions__list { margin: var(--space-2) 0 0; padding-left: 16px; font-size: 11px; line-height: 1.7; }
+.ai-questions__loc { color: var(--ink-3); margin-right: 4px; }
+.ai-questions__hint { color: var(--ink-3); }
+.ai-questions__note { margin: 4px 0 0; color: var(--ink-3); }
+.ai-dismissed { border-style: solid; border-color: var(--line-hair); opacity: 0.9; }
 .ai-stale { margin: var(--space-2) 0; padding: 4px var(--space-2); border-left: 2px solid var(--signal-warn, #c08b2e); font-size: 11px; color: var(--ink-2); }
 .ai-error { margin: var(--space-2) 0; font-size: 11px; color: var(--signal-error); overflow-wrap: anywhere; }
 .ai-section { margin-top: var(--space-3); }
@@ -1294,10 +1502,36 @@ function openCommit(row) {
 .ai-states { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-1); font-size: 11px; color: var(--ink-2); }
 .ai-not-covered { margin-top: var(--space-2); font-size: 10px; line-height: 1.6; color: var(--ink-3); }
 .ai-actions { margin-top: var(--space-3); padding-top: var(--space-2); border-top: 1px solid var(--line); }
+.ai-actions__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.ai-actions__file { flex: 1 1 160px; min-width: 0; font-size: 10px; }
 .ai-agent { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 .ai-agent__select { flex: 1; font-size: 11px; }
 .ai-agent__single { margin-top: var(--space-3); }
 .ai-agent__link { margin-left: var(--space-2); }
+.ai-progress {
+  position: relative;
+  margin: var(--space-2) 0;
+  height: 20px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.ai-progress__bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-right: 1px solid var(--accent);
+  transition: width 0.4s ease;
+}
+.ai-progress__meta {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-2);
+  font-size: 10px;
+  line-height: 20px;
+  color: var(--ink-2);
+}
 .ai-hint { margin-top: var(--space-2); font-size: 10px; line-height: 1.6; color: var(--ink-3); }
 
 @media (max-width: 1200px) {

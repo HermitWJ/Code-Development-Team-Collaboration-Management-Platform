@@ -84,6 +84,9 @@ function startEdit() {
     priority: detail.value.priority,
     project_id: detail.value.project?.id || '',
     branch_name: detail.value.branch_name || '',
+    acceptance: (detail.value.acceptance_criteria || []).map((item) =>
+      typeof item === 'string' ? item : item.text || ''
+    ),
   }
   editing.value = true
 }
@@ -105,6 +108,10 @@ async function saveEdit() {
       priority: editForm.value.priority,
       project_id: editForm.value.project_id || null,
       branch_name: editForm.value.branch_name.trim(),
+      acceptance_criteria: editForm.value.acceptance
+        .map((text) => text.trim())
+        .filter(Boolean)
+        .map((text) => ({ text })),
     })
     story.applyDetail(updated)
     editing.value = false
@@ -295,6 +302,28 @@ function openReview(row) {
                 </div>
               </div>
               <div class="meta-grid__full">
+                <div class="meta-grid__key">
+                  验收标准
+                  <span class="u-label">{{ (detail.acceptance_criteria || []).length }} 条</span>
+                </div>
+                <div v-if="(detail.acceptance_criteria || []).length" class="acceptance-list">
+                  <div
+                    v-for="(item, index) in detail.acceptance_criteria"
+                    :key="index"
+                    class="acceptance-list__row"
+                  >
+                    <span class="u-mono acceptance-list__no">{{ index + 1 }}</span>
+                    <span>{{ item.text || item }}</span>
+                  </div>
+                </div>
+                <div v-else class="meta-grid__value acceptance-list__empty">
+                  未填写——AI 评审无法逐条对照（需求符合度会显示“无法判断”）。
+                  <button type="button" class="btn btn--quiet btn--sm" @click="startEdit">
+                    补充验收标准
+                  </button>
+                </div>
+              </div>
+              <div class="meta-grid__full">
                 <div class="meta-grid__key">说明</div>
                 <!-- 服务端 bleach 已净化白名单，这里只渲染权威 HTML -->
                 <div
@@ -318,6 +347,35 @@ function openReview(row) {
               <div class="field">
                 <label class="field__label" for="edit-title">标题</label>
                 <input id="edit-title" v-model="editForm.title" class="underline-input" />
+              </div>
+              <div class="field">
+                <div class="field__label">验收标准（AI 逐条对照的依据）</div>
+                <div
+                  v-for="(item, index) in editForm.acceptance"
+                  :key="index"
+                  class="acceptance-edit__row"
+                >
+                  <span class="u-mono acceptance-edit__no">{{ index + 1 }}</span>
+                  <input
+                    v-model="editForm.acceptance[index]"
+                    class="underline-input"
+                    placeholder="例如：空结果返回 404 并提示该月无数据"
+                  />
+                  <button
+                    type="button"
+                    class="btn btn--quiet btn--sm"
+                    @click="editForm.acceptance.splice(index, 1)"
+                  >
+                    删除
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn--quiet btn--sm"
+                  @click="editForm.acceptance.push('')"
+                >
+                  + 添加一条
+                </button>
               </div>
               <div class="field">
                 <div class="field__label">说明</div>
@@ -575,6 +633,22 @@ function openReview(row) {
 </template>
 
 <style scoped>
+.acceptance-list__row {
+  display: flex;
+  gap: var(--space-2);
+  padding: 2px 0;
+  font-size: var(--fs-label);
+  line-height: 1.7;
+}
+.acceptance-list__no { color: var(--ink-3); }
+.acceptance-list__empty { color: var(--ink-3); font-size: var(--fs-label); }
+.acceptance-edit__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.acceptance-edit__no { color: var(--ink-3); min-width: 12px; }
 .drawer__head-actions {
   display: flex;
   align-items: center;
