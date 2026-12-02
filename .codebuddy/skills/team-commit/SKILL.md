@@ -138,6 +138,11 @@ https://github.com/HermitWJ/Code-Development-Team-Collaboration-Management-Platf
 - **迁移一致性失败**（`makemigrations --check`）：模型改了但没生成迁移，跑
   `python manage.py makemigrations` 补上，并把迁移文件一起提交。
 - **前端构建失败**：`npm run build`，报错会直接指出是哪个组件。
+- **烟测会动数据吗**：不会。`smoke_test.py` 在 `DB_ENGINE=sqlite` 且没有显式指定
+  `SQLITE_DB_PATH` 时，自动切到 `backend/db.smoke.sqlite3`，每次运行重建并自动灌演示数据，
+  **绝不碰开发库 `db.sqlite3`**。历史教训：早期版本在开发库上清理 `no_seq >= 1024` 的需求单，
+  把握手建的数据一起删了，且把发号器重置回 1023，导致"新建的单总落在被删区间"。
+  手工调试要用别的库时，显式 `SQLITE_DB_PATH=/path/to/xx.sqlite3` 并自行 migrate。
 
 ## 常见请求的应对
 
