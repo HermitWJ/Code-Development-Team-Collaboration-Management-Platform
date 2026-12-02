@@ -13,6 +13,7 @@ from django.utils.dateparse import parse_datetime
 from apps.common.exceptions import ApiError
 from apps.notifications.events import EVENT_STORY_ASSIGNED, EVENT_STORY_STATUS_CHANGED
 from apps.notifications.services import notify
+from apps.code import git_ops
 from apps.stories.models import BranchCommit, Project, Story, StoryTransition
 from apps.stories.numbering import allocate_number
 from apps.stories.serializers import BranchCommitSerializer
@@ -379,6 +380,28 @@ def build_branch_summary(story):
             BranchCommit.objects.filter(project=project, branch_name=story.branch_name)
         )
     base = story.base_branch or base_branch_for(project)
+    # 已合入基线的提交不再算"相对基线的新增"：用实时 merge-base + patch 等价过滤，
+    # 否则合并后需求单里还挂着旧提交树
+    if project is not None and story.branch_name:
+        try:
+            repo = git_ops.mirror_if_ready(project)
+        except Exception:  # noqa: BLE001 - 镜像不可用就退回库里的快照
+            repo = None
+        if repo is not None:
+            live_fork = git_ops.merge_base(repo, base, story.branch_name)
+            status = git_ops.cherry_status(repo, base, story.branch_name)
+            upstream = set(git_ops.list_shas(repo, base))
+            pending = set(
+                git_ops.list_shas(repo, f"{live_fork}..{story.branch_name}")
+                if live_fork
+                else []
+            )
+            keep = {
+                sha
+                for sha in pending
+                if not status.get(sha) and sha not in upstream
+            }
+            rows = [row for row in rows if row.sha in keep]
     authors = sorted({row.author for row in rows if row.author})
     latest = max((row.committed_at for row in rows if row.committed_at), default=None)
     return {

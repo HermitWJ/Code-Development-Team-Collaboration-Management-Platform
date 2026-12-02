@@ -142,12 +142,20 @@ class CodeGraphView(TeamContextMixin, APIView):
                 if baseline_sha
                 else []
             )
-            # rebase/squash 合并后 SHA 会变，用 patch 等价性识别「已合入基线」的提交
+            # rebase/squash 合并后 SHA 会变，用 patch 等价性识别「已合入基线」的提交。
+            # 注意 git cherry 只列出"不在上游"的提交，已在上游历史里的（普通 merge 或
+            # 用旧基线看）不会出现，所以还要用基线自身的历史补一刀。
             merged_map = (
                 git_ops.cherry_status(repo, base_branch, branch)
                 if rows
                 else {}
             )
+            upstream_shas = (
+                set(git_ops.list_shas(repo, base_branch)) if rows else set()
+            )
+
+            def _is_merged(sha):
+                return bool(merged_map.get(sha)) or sha in upstream_shas
             head = git_ops.rev_parse(repo, branch) or (
                 rows[-1]["sha"] if rows else ""
             )
@@ -207,7 +215,7 @@ class CodeGraphView(TeamContextMixin, APIView):
                         "story_no": meta.story.story_no if meta and meta.story_id else "",
                         "story_id": meta.story_id if meta else 0,
                         "synced": meta is not None,
-                        "merged": bool(merged_map.get(row["sha"])),
+                        "merged": _is_merged(row["sha"]),
                         "refs": [branch],
                     }
                 )
@@ -219,12 +227,31 @@ class CodeGraphView(TeamContextMixin, APIView):
                 "stored_fork_point": stored_fork,
                 "outdated": bool(stored_fork and live_fork and stored_fork != live_fork),
                 "pending_count": sum(
-                    1 for row in rows if not merged_map.get(row["sha"])
+                    1 for row in rows if not _is_merged(row["sha"])
                 ),
                 "merged_count": sum(
-                    1 for row in rows if merged_map.get(row["sha"])
+                    1 for row in rows if _is_merged(row["sha"])
                 ),
             }
+            # 已合入基线的提交不属于"相对基线的提交"：直接从节点里移除，
+            # 否则合并后列表还挂着 9 条"已合入"，看起来像没清空
+            hidden_merged = sum(1 for node in nodes if node.get("merged"))
+            nodes = [node for node in nodes if not node.get("merged")]
+            baseline["hidden_merged"] = hidden_merged
+            # 全部合入且基线前移时，把库里的迁出点也推进，避免快照/需求单继续用老基线
+            if (
+                branch_row
+                and hidden_merged
+                and baseline["pending_count"] == 0
+                and live_fork
+                and live_fork != stored_fork
+            ):
+                branch_row.fork_point_sha = live_fork
+                branch_row.commit_count = 0
+                branch_row.save(
+                    update_fields=["fork_point_sha", "commit_count", "updated_at"]
+                )
+
             # 右树与左树同源：都取同一个镜像里的最新基线提交，避免两边对不上
             base_rows = git_ops.recent_commits(repo, base_branch, limit=50)
             # 基线树也要带统计，否则整列显示 +0/0；只对最近 20 条现算，控制请求耗时
