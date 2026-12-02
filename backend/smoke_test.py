@@ -1,17 +1,35 @@
 """端到端烟测：覆盖状态机、鉴权、软删、富文本与看板（直接跑，无需起服务）。
 
 用法：
-    DB_ENGINE=sqlite python manage.py migrate
-    DB_ENGINE=sqlite python seed_demo.py
     DB_ENGINE=sqlite python smoke_test.py
 
-注意：脚本会重置演示库中 no_seq >= 1024 的需求单，仅用于本地演示库。
+烟测使用**独立的 SQLite 库**（backend/db.smoke.sqlite3），每次运行前重建并自动
+灌入演示数据，绝不动本地开发库 db.sqlite3。历史教训：早期版本会清掉开发库中
+`no_seq >= 1024` 的需求单，把手建的数据一并删掉。
+
+要用自己的库时显式指定 SQLITE_DB_PATH；此时需要事先 migrate + seed_demo。
 """
 import os
+from pathlib import Path
 
 # AI 评审走本地确定性桩：烟测不产生任何网络请求，也不会真的调用模型
 os.environ.setdefault("AI_REVIEW_PROVIDER", "fixture")
 os.environ.setdefault("AI_REVIEW_SYNC", "true")
+
+# 默认切到独立库：只有显式指定了 SQLITE_DB_PATH 才复用调用方的库
+_SMOKE_DB = None
+if (
+    os.environ.get("DB_ENGINE", "").lower() == "sqlite"
+    and not os.environ.get("SQLITE_DB_PATH")
+):
+    _SMOKE_DB = Path(__file__).resolve().parent / "db.smoke.sqlite3"
+    try:
+        # Windows 上若上次进程还占着文件，删除会失败；退化为直接复用
+        if _SMOKE_DB.exists():
+            _SMOKE_DB.unlink()
+    except OSError:
+        pass
+    os.environ["SQLITE_DB_PATH"] = str(_SMOKE_DB)
 
 import django
 
@@ -97,7 +115,40 @@ def create(client, base, title, **extra):
     return response.data
 
 
+def prepare_database():
+    """独立库模式下：建表 + 灌演示数据，保证脚本零前置直接可跑。"""
+    if _SMOKE_DB is None:
+        return
+    from django.core.management import call_command
+
+    call_command("migrate", verbosity=0, interactive=False)
+    if not Team.objects.filter(slug="STAR").exists():
+        import seed_demo
+
+        seed_demo.run()
+
+
+def wait_run(run_id, timeout=30):
+    """等一轮后台评审结束（真实调用走后台线程，断言前必须等落库）。"""
+    import time as _time
+
+    from apps.ai_review.models import AIReviewRun
+
+    deadline = _time.time() + timeout
+    while _time.time() < deadline:
+        run = AIReviewRun.objects.get(id=run_id)
+        if run.status in (
+            AIReviewRun.STATUS_DONE,
+            AIReviewRun.STATUS_FAILED,
+            AIReviewRun.STATUS_CANCELLED,
+        ):
+            return run
+        _time.sleep(0.3)
+    raise AssertionError(f"run {run_id} 超时未结束")
+
+
 def main():
+    prepare_database()
     team = Team.objects.get(slug="STAR")
     team_id = team.id
     Story.objects.filter(team=team, no_seq__gte=1024).delete()
@@ -705,7 +756,10 @@ def main():
     from apps.ai_review.providers import ScriptedProvider
     from apps.ai_review.service import review_summary, trigger_review
     from apps.code.models import ReviewComment
-    from apps.code.review_service import build_readiness
+    from apps.code.review_service import (
+        build_readiness,
+        create_or_refresh_change_set,
+    )
 
     # 把团队默认智能体临时钉到本地桩：烟测绝不能真的调用线上模型花 token
     from apps.agents.models import Agent as SmokeAgent
@@ -735,7 +789,7 @@ def main():
     )
     feature_source = base_source + (
         "\ndef export_month(request):\n"
-        "    story = Story.objects.get(id=request.sid)\n"
+        "    story = Story.objects.filter(team_id=request.team_id, id=request.sid).first()\n"
         "    return Response(export(story))\n"
     )
     git_run(ai_repo, "init", "-b", "main")
@@ -746,6 +800,9 @@ def main():
     git_run(ai_repo, "commit", "-m", "feat: 基线提交")
     git_run(ai_repo, "checkout", "-b", "feature/ai-1024")
     _Path(ai_repo, "app.py").write_text(feature_source, encoding="utf-8")
+    _Path(ai_repo, "exporter.py").write_text(
+        "def build_rows(month):\n    return [month]\n", encoding="utf-8"
+    )
     git_run(ai_repo, "add", ".")
     git_run(ai_repo, "commit", "-m", "feat: 支持导出月报 --story=1099")
 
@@ -757,6 +814,12 @@ def main():
         clone_url=ai_repo,
         main_branch="main",
     )
+    # 每次烟测的仓库路径都不同，清掉旧镜像保证读到最新内容
+    import shutil as _shutil
+
+    from apps.code import git_ops as _git_ops
+
+    _shutil.rmtree(_git_ops.mirror_path(ai_project), ignore_errors=True)
     ai_story = create(
         zhangsan,
         base,
@@ -779,7 +842,23 @@ def main():
 
     ai_set = ChangeSet.objects.get(story_id=ai_story["id"])
     assert ai_set.head_sha, "进入待验收后应自动建变更集并算出 head"
-    first_run = AIReviewRun.objects.filter(change_set=ai_set).first()
+    # 自动首评在事务提交后由后台线程执行，等它落库（最多 20 秒）
+    import time as _time
+
+    deadline = _time.time() + 20
+    first_run = None
+    while _time.time() < deadline:
+        first_run = (
+            AIReviewRun.objects.filter(change_set=ai_set)
+            .order_by("-id")
+            .first()
+        )
+        if first_run and first_run.status in (
+            AIReviewRun.STATUS_DONE,
+            AIReviewRun.STATUS_FAILED,
+        ):
+            break
+        _time.sleep(0.3)
     assert first_run is not None, "进入待验收应自动触发首评"
     assert first_run.status == AIReviewRun.STATUS_DONE, first_run.error
     assert first_run.trigger == AIReviewRun.TRIGGER_AUTO_FIRST
@@ -1088,6 +1167,7 @@ def main():
     run4 = trigger_review(
         ai_set, trigger="manual", force=True, agent_id=agent_row["id"]
     )
+    run4 = wait_run(run4.id)
     assert run4.status == AIReviewRun.STATUS_DONE, run4.error
     assert run4.agent_id == agent_row["id"], run4.agent_id
     checks.append("Agent 接入：评审按所选 Agent 执行并记录归属")
@@ -1115,9 +1195,243 @@ def main():
     assert response.data["triggered"]["trigger"] == AIReviewRun.TRIGGER_MANUAL
     assert response.data["triggered"]["focus"] == "只再看空数据分支"
     assert response.data["triggered"]["agent"] == agent_row["id"]
+    wait_run(response.data["triggered"]["id"])
     summary = review_summary(ai_set)
     assert summary["comments"]["total"] == 2, summary["comments"]
     checks.append("AICR：接口触发 / 汇总面板 / 角色校验")
+
+    # 手动触发必须立即执行：没起 worker 也不能一直停在"排队中"
+    with override_settings(AI_REVIEW_SYNC=False):
+        run6 = trigger_review(
+            ai_set, trigger="manual", force=True, agent_id=agent_row["id"]
+        )
+    run6 = wait_run(run6.id)
+    assert run6.status == AIReviewRun.STATUS_DONE, run6.status
+    assert run6.progress == 100 and run6.progress_text == "已完成", (
+        run6.progress,
+        run6.progress_text,
+    )
+    checks.append("AICR：手动触发即使未开同步也会执行，进度到 100")
+
+    # 分片失败不整体作废：两片只给一份回复，另一片失败也要保留已完成的结果
+    from apps.ai_review import providers as _providers
+
+    class FlakyProvider:
+        """第一次正常回复，之后模拟超时。"""
+
+        name = "flaky"
+        model = "fixture"
+
+        def __init__(self):
+            self.inner = ScriptedProvider([{"content": json.dumps(payload2)}])
+            self.calls = 0
+
+        def chat(self, messages, tools=None):
+            self.calls += 1
+            if self.calls > 1:
+                raise _providers.ProviderError("模拟单片超时")
+            return self.inner.chat(messages, tools=tools)
+
+    with override_settings(AI_REVIEW_SHARD_WORKERS=2):
+        run7 = trigger_review(
+            ai_set,
+            trigger="manual",
+            force=True,
+            agent_id=agent_row["id"],
+            provider=FlakyProvider(),
+            mode="deep",
+            target_paths=["app.py", "exporter.py"],
+        )
+    assert run7.status == AIReviewRun.STATUS_DONE, (run7.status, run7.error)
+    assert run7.checked_scope["shards"] == 2, run7.checked_scope
+    assert run7.checked_scope["shards_failed"] == 1, run7.checked_scope
+    assert any("片未完成" in row for row in run7.not_covered), run7.not_covered
+    assert run7.verdict != AIReviewRun.VERDICT_CLEAN, run7.verdict
+    checks.append("AICR：单片失败不整体作废，保留已完成部分并标注未覆盖")
+
+    # 两阶段：先扫描出疑点，再逐点取证确认
+    scan_payload = {
+        "summary": "疑似缺少归属校验",
+        "suspicions": [
+            {
+                "file_path": "app.py",
+                "line_no": 13,
+                "kind": "authz",
+                "why": "直接按 id 取对象",
+                "confidence": "high",
+            }
+        ],
+        "requirement_coverage": [],
+        "security_check": [{"category": "authz", "status": "finding"}],
+    }
+    issue_row = {
+        "file_path": "app.py",
+        "line_no": 13,
+        "severity": "p0",
+        "title": "缺少团队归属校验",
+        "evidence": "直接按 id 取",
+        "suggestion": "查询时带上 team_id",
+        "confidence": "high",
+        "violates": "",
+    }
+    run8 = trigger_review(
+        ai_set,
+        trigger="manual",
+        force=True,
+        agent_id=agent_row["id"],
+        provider=ScriptedProvider(
+            [
+                {"content": json.dumps(scan_payload)},
+                {
+                    "content": json.dumps(
+                        {"confirmed": True, "issue": issue_row, "note": "确认存在"}
+                    )
+                },
+            ]
+        ),
+        mode="fast",
+    )
+    assert run8.status == AIReviewRun.STATUS_DONE, run8.error
+    assert run8.counts["p0"] == 1, run8.counts
+    assert run8.checked_scope["scan"]["suspicions"] == 1, run8.checked_scope
+    assert run8.checked_scope["scan"]["confirmed"] == 1, run8.checked_scope
+    checks.append("AICR：两阶段（扫描→取证）确认疑点并落 P0")
+
+    # 证据不足的疑点只进"人工关注点"，不得进意见区、不得影响通过判定
+    doubt_scan = {
+        "summary": "有一处空值处理需要确认",
+        "suspicions": [
+            {
+                "file_path": "app.py",
+                "line_no": 13,
+                "kind": "nil",
+                "why": "story 可能为 None",
+                "confidence": "low",
+            }
+        ],
+        "requirement_coverage": [],
+        "security_check": [],
+    }
+    run9 = trigger_review(
+        ai_set,
+        trigger="manual",
+        force=True,
+        agent_id=agent_row["id"],
+        provider=ScriptedProvider(
+            [
+                {"content": json.dumps(doubt_scan)},
+                {
+                    "content": json.dumps(
+                        {"confirmed": False, "issue": None, "note": "上游已判空"}
+                    )
+                },
+            ]
+        ),
+        mode="fast",
+    )
+    assert run9.status == AIReviewRun.STATUS_DONE, run9.error
+    assert run9.counts["p0"] == 0 and run9.counts["p1"] == 0, run9.counts
+    assert run9.dismissed, run9.dismissed
+    assert not run9.open_questions, run9.open_questions
+    assert run9.verdict == AIReviewRun.VERDICT_INSUFFICIENT, run9.verdict
+    assert not ReviewComment.objects.filter(ai_run=run9).exists()
+    checks.append("AICR：核实不成立只进已排除，不进意见、不算通过")
+
+    # 维度矩阵：没有验收标准时"需求"必须是 unknown，不能算通过
+    keys = {row["key"]: row for row in run9.dimensions}
+    assert keys["requirement"]["status"] == "unknown", keys["requirement"]
+    assert keys["reliability"]["status"] in ("unknown", "pass"), keys["reliability"]
+    assert all(
+        row["status"] in ("pass", "finding", "unknown") for row in run9.dimensions
+    )
+    checks.append("AICR：维度矩阵把缺验收标准标为 unknown，不冒充通过")
+
+    # L0 规则全扫：确定性命中，不花 token、覆盖全部改动行
+    from apps.ai_review import rules as rule_engine
+
+    probe_ctx = {
+        "files": [{"path": "probe.py", "additions": 4, "deletions": 0}],
+        "patches": {
+            "probe.py": (
+                "@@ -0,0 +1,4 @@\n"
+                '+API_KEY = "sk-live-1234567890abcdef"\n'
+                "+def load(items=[]):\n"
+                "+    cur.execute('select * from t where id=' + str(items))\n"
+                "+    return Story.objects.get(id=items)\n"
+            )
+        },
+    }
+    rule_hits, rule_stats = rule_engine.scan(probe_ctx, lambda path: False)
+    titles = {item["title"] for item in rule_hits}
+    assert "硬编码密钥/口令" in titles, titles
+    assert "SQL 拼接（注入风险）" in titles, titles
+    assert "可变默认参数" in titles, titles
+    assert rule_stats["files"] == 1
+    assert all(item["severity"] in ("p0", "p1", "p2") for item in rule_hits)
+    secret = [item for item in rule_hits if item["title"] == "硬编码密钥/口令"][0]
+    assert secret["confidence"] == "certain", secret["confidence"]
+    authz = [item for item in rule_hits if "归属校验" in item["title"]]
+    assert authz and authz[0]["confidence"] == "suspected", authz
+    checks.append("AICR：规则全扫（密钥/SQL 拼接/可变默认参数）零 token 命中")
+
+    # L1 契约检查：serializer 声明了模型不存在的字段
+    from apps.ai_review import contracts as contract_engine
+
+    probe_serializer = """
+from rest_framework import serializers
+from apps.teams.models import Team
+
+
+class TeamProbeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Team
+        fields = ["id", "name", "not_a_field"]
+"""
+    contract_hits = contract_engine.scan_serializer_source(
+        "backend/apps/teams/serializers.py", probe_serializer
+    )
+    assert contract_hits, "应命中不存在的序列化字段"
+    assert "not_a_field" in contract_hits[0]["evidence"], contract_hits[0]
+    assert contract_hits[0]["confidence"] == "certain", contract_hits[0]
+    assert contract_hits[0]["dimension"] == "contract", contract_hits[0]
+    checks.append("AICR：契约检查（serializer 字段不存在）零 token 命中")
+
+    # 增量评审：新增 commit 后只评增量，旧意见按 blame 判"仍存在"
+    prev_head = ai_set.head_sha
+    _Path(ai_repo, "exporter.py").write_text(
+        "def build_rows(month):\n    return [month]\n\n\n"
+        "def extra_rows(month):\n    return [month, month]\n",
+        encoding="utf-8",
+    )
+    git_run(ai_repo, "add", ".")
+    git_run(ai_repo, "commit", "-m", "feat: 补充导出行")
+    ai_set = create_or_refresh_change_set(
+        team, ai_project, "feature/ai-1024", zhangsan_user,
+        story_id=ai_story["id"], block=True,
+    )
+    assert ai_set.head_sha != prev_head, "应产生新的 head"
+    quiet_payload = {
+        "summary": "增量改动未发现问题",
+        "requirement_coverage": [],
+        "security_check": [],
+        "issues": [],
+    }
+    run_inc = trigger_review(
+        ai_set,
+        trigger="manual",
+        force=True,
+        agent_id=agent_row["id"],
+        provider=ScriptedProvider([{"content": json.dumps(quiet_payload)}]),
+    )
+    assert run_inc.base_sha == prev_head, (run_inc.base_sha, prev_head)
+    assert run_inc.checked_scope["files"] == 1, run_inc.checked_scope
+    assert run_inc.checked_scope["files_total"] == 1, run_inc.checked_scope
+    # 上一轮的旧意见没被新 diff 覆盖，但行没被改动 → 应判为"仍存在"而不是过期
+    assert run_inc.counts["persisting"] >= 1, run_inc.counts
+    assert ai_set.comments.filter(
+        is_ai=True, issue_state="persisting"
+    ).exists()
+    checks.append("AICR：增量评审只覆盖上次之后的 commit，旧意见按行比对判仍存在")
 
     # 复评默认关闭：head 变化只刷新汇总并标记过期，不自动重跑
     from apps.ai_review.service import config_auto_refresh, enqueue_refresh
