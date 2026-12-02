@@ -60,6 +60,17 @@ export const useTeamStore = defineStore('team', () => {
     if (reload) await storyStore.loadList(id)
   }
 
+  async function ensureRole(id) {
+    // 直接打开深链接时布局层可能还没选团队，这里按需补一次角色
+    if (!id || myRole.value) return
+    try {
+      const detail = await teamApi.detail(id)
+      myRole.value = detail.my_role || ''
+    } catch {
+      myRole.value = ''
+    }
+  }
+
   async function refreshMembers() {
     if (!currentTeamId.value) return
     members.value = await teamApi.members(currentTeamId.value)
@@ -74,6 +85,7 @@ export const useTeamStore = defineStore('team', () => {
   }
 
   return {
+    ensureRole,
     teams,
     currentTeamId,
     currentTeam,

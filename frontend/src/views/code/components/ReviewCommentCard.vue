@@ -71,6 +71,13 @@ async function toggleResolved() {
       <span class="rc__sev" :data-sev="comment.severity">
         {{ SEVERITY_LABELS[comment.severity] || comment.severity }}
       </span>
+      <span
+        v-if="comment.is_ai && comment.confidence"
+        class="rc__conf"
+        :data-conf="comment.confidence"
+      >
+        {{ comment.confidence === 'certain' ? '确定' : '已核实' }}
+      </span>
       <span class="rc__time u-mono">{{ formatTime(comment.created_at) }}</span>
     </header>
 
@@ -171,6 +178,8 @@ async function toggleResolved() {
 .rc__sev[data-sev="p0"] { color: var(--signal-error); border-color: var(--signal-error); }
 .rc__sev[data-sev="p1"] { color: var(--status-pending-accept); border-color: var(--status-pending-accept); }
 .rc__sev[data-sev="p2"] { color: var(--ink-2); }
+.rc__conf { font-size: 10px; padding: 0 4px; border: 1px dashed var(--line-hair); color: var(--ink-3); }
+.rc__conf[data-conf='certain'] { border-style: solid; color: var(--ink-2); }
 .rc__time { font-size: 10px; color: var(--ink-3); }
 .rc__loc {
   padding: var(--space-2) var(--space-4) 0;
