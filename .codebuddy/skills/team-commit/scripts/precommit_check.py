@@ -25,6 +25,9 @@ COMMIT_TYPES = ("feat", "fix", "docs", "refactor", "perf", "test", "chore", "bui
 COMMIT_PATTERN = re.compile(
     r"^(" + "|".join(COMMIT_TYPES) + r")(\([A-Za-z0-9._/-]+\))?: .+$"
 )
+# scope 只用前后端，禁止 (code) 这类含糊写法
+ALLOWED_SCOPES = {"backend", "frontend", "docs", "ci", "skill"}
+SCOPE_PATTERN = re.compile(r"^[a-z]+\(([^)]+)\):")
 STORY_PATTERN = re.compile(r"--story=(\d+)")
 SUBJECT_LIMIT = 72
 PROTECTED_BRANCHES = {"main", "master"}
@@ -194,6 +197,14 @@ def check_message(message: str, explicit: bool) -> tuple[bool, str]:
             f"不符合 Conventional Commits：{subject}\n"
             f"    应为 type(scope): 描述，type 取 {'/'.join(COMMIT_TYPES)}"
         )
+    scope_match = SCOPE_PATTERN.match(subject)
+    if scope_match:
+        scope = scope_match.group(1).lower()
+        if scope not in ALLOWED_SCOPES:
+            return False, (
+                f"scope 只能是 {'/'.join(sorted(ALLOWED_SCOPES))}，"
+                f"不要用 ({scope})：{subject}"
+            )
     note = "格式正确"
     story = STORY_PATTERN.search(subject)
     if story:
