@@ -46,7 +46,7 @@ class ReviewCommentSerializer(serializers.ModelSerializer):
             "side", "side_label", "body", "severity", "severity_label",
             "author", "is_ai", "resolved", "resolved_by", "resolved_at",
             "ai_run", "issue_state", "issue_state_label", "carried_from",
-            "confirmed_by_human", "commit_sha",
+            "confirmed_by_human", "commit_sha", "confidence",
             "created_at", "updated_at", "replies",
         ]
 

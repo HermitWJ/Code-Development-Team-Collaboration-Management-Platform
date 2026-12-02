@@ -278,6 +278,16 @@ class ReviewComment(models.Model):
         related_name="review_comments",
     )
     is_ai = models.BooleanField(default=False)
+    # 证据级别：certain=规则可复现；verified=模型+工具取证；suspected 不入库（只进人工关注点）
+    CONFIDENCE_CERTAIN = "certain"
+    CONFIDENCE_VERIFIED = "verified"
+    CONFIDENCE_CHOICES = [
+        (CONFIDENCE_CERTAIN, "确定"),
+        (CONFIDENCE_VERIFIED, "已核实"),
+    ]
+    confidence = models.CharField(
+        max_length=12, choices=CONFIDENCE_CHOICES, default=CONFIDENCE_VERIFIED
+    )
     # AI 意见的生命周期与归属：哪一轮提出的、上一条是哪条、由哪个提交引入
     ai_run = models.ForeignKey(
         "ai_review.AIReviewRun",

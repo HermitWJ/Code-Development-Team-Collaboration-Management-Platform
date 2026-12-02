@@ -4,6 +4,7 @@
 （负责人 / 管理员 / 验收负责人），与「谁能下评审结论」同一把尺子。
 """
 
+from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -57,8 +58,25 @@ class ChangeSetAIReviewView(TeamContextMixin, APIView):
 
     def _payload(self, change_set):
         summary = service.review_summary(change_set)
-        latest = summary["latest_run"]
+        latest = service.fail_if_orphaned(summary["latest_run"])
+        if latest is not summary["latest_run"]:
+            summary["latest_run"] = latest
         ready, reason, agents = _ai_ready(change_set.project.team)
+        # 排队超过 90 秒、或运行超过超时时间还没结束：多半是没 worker 或执行被中断
+        stalled = bool(latest) and (
+            (
+                latest.status == AIReviewRun.STATUS_QUEUED
+                and (timezone.now() - latest.created_at).total_seconds() > 90
+            )
+            or (
+                latest.status == AIReviewRun.STATUS_RUNNING
+                and (
+                    timezone.now()
+                    - (latest.started_at or latest.created_at)
+                ).total_seconds()
+                > config.timeout_seconds() + 120
+            )
+        )
         return {
             "latest": (
                 AIReviewRunSerializer(latest).data if latest else None
@@ -67,6 +85,7 @@ class ChangeSetAIReviewView(TeamContextMixin, APIView):
                 list(change_set.ai_runs.all()[:20]), many=True
             ).data,
             "stale": summary["stale"],
+            "stalled": stalled,
             "comments": summary["comments"],
             "commits": summary["commits"],
             "agents": agents,
@@ -103,6 +122,15 @@ class ChangeSetAIReviewView(TeamContextMixin, APIView):
             agent_id = int(raw_agent) if raw_agent not in (None, "", 0) else None
         except (TypeError, ValueError):
             raise ApiError(400, "INVALID_PARAM", "agent_id 不合法")
+        mode = str(request.data.get("mode") or "fast").strip()
+        if mode not in (AIReviewRun.MODE_FAST, AIReviewRun.MODE_DEEP):
+            raise ApiError(400, "INVALID_PARAM", "mode 只能是 fast 或 deep")
+        paths = request.data.get("paths") or []
+        if not isinstance(paths, list):
+            raise ApiError(400, "INVALID_PARAM", "paths 必须是数组")
+        paths = [str(path)[:300] for path in paths][:20]
+        if mode == AIReviewRun.MODE_DEEP and not paths:
+            raise ApiError(400, "INVALID_PARAM", "深入评审需要指定文件")
         run = service.trigger_review(
             change_set,
             actor=request.user,
@@ -110,6 +138,8 @@ class ChangeSetAIReviewView(TeamContextMixin, APIView):
             focus=focus,
             force=force,
             agent_id=agent_id,
+            mode=mode,
+            target_paths=paths,
         )
         data = self._payload(change_set)
         data["triggered"] = AIReviewRunSerializer(run).data

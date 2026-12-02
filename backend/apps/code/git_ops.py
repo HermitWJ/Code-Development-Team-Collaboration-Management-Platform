@@ -583,6 +583,20 @@ def grep(repo, ref, pattern, glob=None, limit=50):
     return rows
 
 
+def is_ancestor(repo, ancestor, descendant):
+    """ancestor 是否为 descendant 的祖先提交（用于判断增量窗口是否可用）。"""
+    if not ancestor or not descendant:
+        return False
+    result = _run(
+        [
+            git_binary(), "-C", str(repo), "merge-base", "--is-ancestor",
+            ancestor, descendant,
+        ],
+        timeout=GIT_TIMEOUT,
+    )
+    return result.returncode == 0
+
+
 def blame_line(repo, ref, path, line_no):
     """某一行在 ref 上由哪个提交引入，用于把意见归属到 commit。"""
     if not path or not line_no:
