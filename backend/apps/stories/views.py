@@ -10,6 +10,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.code import git_ops
 from apps.code.review_service import gate_for_story
 from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
@@ -353,6 +354,86 @@ class CommitListView(TeamContextMixin, APIView):
                 | Q(sha__icontains=keyword)
                 | Q(author__icontains=keyword)
             )
+        # 顶部汇总必须与「分支相对基线」同源：只统计待合入的提交，
+        # 不能用库里的历史行（会把已合入/旧提交也算进去）
+        project_id = params.get("project_id")
+        branch = (params.get("branch") or "").strip()
+        live_rows = None
+        if project_id and branch:
+            project = Project.objects.filter(id=project_id, team=team).first()
+            repo = git_ops.mirror_if_ready(project) if project else None
+            base_branch = (project.main_branch if project else "") or "main"
+            if repo is not None and git_ops.rev_parse(repo, branch):
+                fork = git_ops.merge_base(repo, base_branch, branch)
+                commits = (
+                    git_ops.branch_commits(repo, fork, branch) if fork else []
+                )
+                status = git_ops.cherry_status(repo, base_branch, branch)
+                if status:
+                    pending = [
+                        item for item in commits if status.get(item["sha"]) is False
+                    ]
+                else:
+                    keep = set(
+                        git_ops.rev_list(repo, f"{fork}..{branch}", exclude=base_branch)
+                    )
+                    pending = [item for item in commits if item["sha"] in keep]
+                stats = git_ops.log_stats(repo, branch, limit=max(1, len(commits)))
+                try:
+                    distinct_files = len(git_ops.range_files(repo, fork, branch))
+                except Exception:  # noqa: BLE001 - 拿不到就退回逐提交求和
+                    distinct_files = 0
+                live_rows = (pending, stats, distinct_files)
+
+        if live_rows is not None:
+            pending, stats, distinct_files = live_rows
+            shas = [item["sha"] for item in pending]
+            stored = {
+                row.sha: row
+                for row in BranchCommit.objects.filter(
+                    project_id=project_id, sha__in=shas
+                ).select_related("story")
+            }
+            data = []
+            for item in pending:
+                meta = stored.get(item["sha"])
+                stat = stats.get(item["sha"]) or {}
+                data.append(
+                    {
+                        "sha": item["sha"],
+                        "short_sha": item["sha"][:8],
+                        "title": item["title"],
+                        "author": item["author"],
+                        "committed_at": item["committed_at"],
+                        "additions": (
+                            meta.additions if meta and meta.additions else stat.get("additions", 0)
+                        ),
+                        "deletions": (
+                            meta.deletions if meta and meta.deletions else stat.get("deletions", 0)
+                        ),
+                        "files_changed": (
+                            meta.files_changed
+                            if meta and meta.files_changed
+                            else stat.get("files_changed", 0)
+                        ),
+                        "branch_name": branch,
+                        "base_branch": base_branch,
+                        "story_no": meta.story.story_no if meta and meta.story_id else "",
+                        "story_id": meta.story_id if meta else 0,
+                        "synced": meta is not None,
+                    }
+                )
+            summary = {
+                "total": len(data),
+                "additions": sum(row["additions"] for row in data),
+                "deletions": sum(row["deletions"] for row in data),
+                "files_changed": distinct_files
+                or sum(row["files_changed"] for row in data),
+                "authors": len({row["author"] for row in data if row["author"]}),
+                "branches": 1 if data else 0,
+            }
+            return Response({"results": data, "summary": summary})
+
         data = BranchCommitSerializer(rows[:200], many=True).data
         return Response({
             "results": data,
