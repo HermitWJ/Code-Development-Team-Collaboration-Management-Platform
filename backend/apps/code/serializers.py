@@ -66,12 +66,14 @@ class CodeReviewSerializer(serializers.ModelSerializer):
         source="get_verdict_display", read_only=True
     )
     head_short_sha = serializers.SerializerMethodField()
+    is_self_review = serializers.SerializerMethodField()
 
     class Meta:
         model = CodeReview
         fields = [
             "id", "change_set", "reviewer", "verdict", "verdict_label",
             "summary", "head_sha", "head_short_sha", "created_at",
+            "is_self_review",
         ]
 
     def get_reviewer(self, obj):
@@ -79,6 +81,10 @@ class CodeReviewSerializer(serializers.ModelSerializer):
 
     def get_head_short_sha(self, obj):
         return obj.head_sha[:8] if obj.head_sha else ""
+
+    def get_is_self_review(self, obj):
+        """评审人就是变更集创建者：用于页面标注「自审」，便于事后审计。"""
+        return obj.reviewer_id == obj.change_set.creator_id
 
 
 class ChangeSetSerializer(serializers.ModelSerializer):

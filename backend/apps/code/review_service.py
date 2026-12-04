@@ -13,6 +13,7 @@ from django.utils import timezone
 from apps.code import git_ops
 from apps.code.models import ChangeSet, CodeReview, ReviewComment
 from apps.common.exceptions import ApiError
+from apps.common.permissions import MANAGER_ROLES, REVIEWER_ROLES
 from apps.notifications.events import (
     EVENT_CHANGE_SET_ASSIGNED,
     EVENT_CHANGE_SET_REVIEWED,
@@ -22,13 +23,6 @@ from apps.notifications.services import notify
 from apps.stories.models import Story
 from apps.teams.models import TeamMember
 
-MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
-# 能下评审结论、能发布验收的角色：负责人、管理员、验收负责人
-REVIEWER_ROLES = {
-    TeamMember.ROLE_OWNER,
-    TeamMember.ROLE_ADMIN,
-    TeamMember.ROLE_ACCEPTOR,
-}
 VERDICTS = {choice[0] for choice in CodeReview.VERDICT_CHOICES}
 SEVERITIES = {choice[0] for choice in ReviewComment.SEVERITY_CHOICES}
 SIDES = {choice[0] for choice in ReviewComment.SIDE_CHOICES}
@@ -407,13 +401,32 @@ def submit_review(change_set, reviewer, role, verdict, summary):
         ChangeSet.STATUS_ABANDONED,
     ):
         raise ApiError(409, "CHANGE_SET_CLOSED", "该变更集已结束，不能再评审")
-    if (
-        verdict == CodeReview.VERDICT_APPROVE
-        and reviewer.id == change_set.creator_id
-    ):
-        raise ApiError(
-            403, "SELF_APPROVE_NOT_ALLOWED", "不能给自己的变更集下「通过」结论"
+    if verdict == CodeReview.VERDICT_APPROVE and reviewer.id == change_set.creator_id:
+        # 自审回避：团队里还有别的可评审人时必须交给对方；
+        # 只有自己是唯一评审人（常见于小团队/单人管理员）时才允许自审，
+        # 否则流程会死锁——没有人有资格点通过。
+        others = list(
+            TeamMember.objects.filter(
+                team_id=change_set.project.team_id,
+                role__in=REVIEWER_ROLES,
+                user__is_active=True,
+            )
+            .exclude(user_id=reviewer.id)
+            .select_related("user")[:3]
         )
+        if others:
+            names = [
+                row.user.get_full_name() or row.user.username for row in others
+            ]
+            raise ApiError(
+                403,
+                "SELF_APPROVE_NOT_ALLOWED",
+                "不能给自己的变更集下「通过」结论，请让 "
+                + "、".join(names)
+                + " 处理",
+                {"reviewers": names},
+            )
+        # 唯一评审人：允许自审，评审记录可通过 reviewer==creator 识别
 
     # 评审前对齐一次仓库；拉不动就用库里的 head，不阻塞人工流程
     try:
