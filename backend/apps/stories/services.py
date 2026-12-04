@@ -11,6 +11,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from apps.common.exceptions import ApiError
+from apps.common.validators import BRANCH_PATTERN
 from apps.notifications.events import EVENT_STORY_ASSIGNED, EVENT_STORY_STATUS_CHANGED
 from apps.notifications.services import notify
 from apps.code import git_ops
@@ -30,10 +31,7 @@ DOING_STATUSES = {
     Story.STATUS_PENDING_ACCEPT,
     Story.STATUS_ACCEPTED,
 }
-BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9._/\-]+$")
-SHORTSTAT_PATTERN = re.compile(
-    r"(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?"
-)
+SHORTSTAT_PATTERN = git_ops.SHORTSTAT_PATTERN
 
 
 @transaction.atomic
@@ -388,23 +386,35 @@ def build_branch_summary(story):
         except Exception:  # noqa: BLE001 - 镜像不可用就退回库里的快照
             repo = None
         if repo is not None:
+            # 先确认两个 ref 在镜像里真的存在：ref 缺失 / 镜像损坏时
+            # merge-base 与 cherry 都会返回空，不能把「算不出来」当成
+            # 「没有新增」而把库里的提交树快照清空。
+            head_sha = git_ops.rev_parse(repo, story.branch_name)
+            base_sha = git_ops.rev_parse(repo, base)
+            if not head_sha or not base_sha:
+                repo = None
+        if repo is not None:
             live_fork = git_ops.merge_base(repo, base, story.branch_name)
             status = git_ops.cherry_status(repo, base, story.branch_name)
             if status:
                 # 不在 cherry 结果里 = 已经在基线历史中，同样不算"相对基线新增"
                 keep = {sha for sha, merged in status.items() if not merged}
-            else:
+                rows = [row for row in rows if row.sha in keep]
+            elif live_fork:
                 pending = set(
                     git_ops.rev_list(
                         repo,
                         f"{live_fork}..{story.branch_name}",
                         exclude=base,
                     )
-                    if live_fork
-                    else []
                 )
-                keep = pending
-            rows = [row for row in rows if row.sha in keep]
+                # rev-list 异常也会返回空：只有确实收敛到迁出点（没有新增）
+                # 才清空；否则保留库内快照，等下一次同步再算。
+                if pending or live_fork == head_sha:
+                    rows = [row for row in rows if row.sha in pending]
+            elif head_sha == base_sha:
+                # 分支与基线指向同一提交：确实没有待合入内容
+                rows = []
     authors = sorted({row.author for row in rows if row.author})
     latest = max((row.committed_at for row in rows if row.committed_at), default=None)
     return {
