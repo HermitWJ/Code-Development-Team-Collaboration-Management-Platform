@@ -284,20 +284,3 @@ def render_package(ctx, shard=None, shard_index=1, shard_total=1):
         lines.append(f"\n--- 文件：{path} ---")
         lines.append(patch)
     return "\n".join(lines)
-
-
-def context_stats(ctx, shard=None):
-    """本轮实际看到的范围，用于结论卡里的"覆盖"与 checked_scope。"""
-    targets = shard if shard is not None else [r["path"] for r in ctx["files"]]
-    additions = sum(
-        row["additions"] for row in ctx["files"] if row["path"] in targets
-    )
-    return {
-        "files": len(targets),
-        "added_lines": additions,
-        "requirements": len(ctx["acceptance"]),
-        "security_categories": 6,
-        "commits": len(ctx["commits"]),
-        "diff_bytes": ctx["diff_bytes"],
-        "repo_ready": ctx["repo"] is not None,
-    }

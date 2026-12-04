@@ -8,8 +8,8 @@
 import re
 import time
 
+from apps.agents import mcp as agent_mcp
 from apps.ai_review import config, contracts, providers, rules, schema
-from apps.ai_review.tools import ToolBox
 
 # 先做"本地 grep"：命中这些词的改动行更可能出问题，才值得送模型
 RISK_HINTS = (
@@ -214,13 +214,25 @@ def _acceptance_text(ctx):
     )
 
 
-def _chat_json(ctx, provider, messages, tools=None, max_steps=1, deadline=None,
-               budget=None):
+def _chat_json(ctx, provider, messages, tools=None, session=None, max_steps=1,
+               deadline=None, budget=None):
     """跑一个小循环直到拿到合法 JSON；返回 (payload, tokens, steps, trace)。"""
     tokens = 0
     steps = 0
     trace = []
-    toolbox = ToolBox(ctx) if tools else None
+    if tools and session is None:
+        session = agent_mcp.ToolSession(
+            ctx,
+            spec={
+                "tools": {
+                    "mode": "auto",
+                    "allow": [
+                        item["function"]["name"] for item in tools
+                    ],
+                    "max_calls": 8,
+                }
+            },
+        )
     while steps < max_steps:
         if deadline is not None and time.monotonic() > deadline:
             raise providers.ProviderError("超出时限")
@@ -230,13 +242,13 @@ def _chat_json(ctx, provider, messages, tools=None, max_steps=1, deadline=None,
         steps += 1
         tokens += int(reply.get("tokens") or 0)
         calls = reply.get("tool_calls") or []
-        if calls and toolbox is not None:
+        if calls and session is not None:
             from apps.ai_review.orchestrator import _assistant_message
 
             # 必须复用统一格式化：tool_calls 要带 type=function，否则接口 422
             messages.append(_assistant_message(reply))
             for call in calls:
-                output = toolbox.call(call["name"], call["arguments"])
+                output = session.call(call["name"], call["arguments"])
                 trace.append({"step": steps, "tool": call["name"]})
                 messages.append(
                     {
@@ -325,8 +337,22 @@ def _merge_issues(rule_issues, model_issues):
     return merged
 
 
-def run(ctx, provider, system_prompt, deadline, report, is_low_value, token_budget=None):
-    """三层评审：规则全扫（0 token）→ 疑点扫描 → 逐点取证。"""
+def run(
+    ctx,
+    provider,
+    system_prompt,
+    deadline,
+    report,
+    is_low_value,
+    token_budget=None,
+    spec=None,
+    session=None,
+    remote=None,
+):
+    """三层评审：规则全扫（0 token）→ 疑点扫描 → 逐点取证。
+
+    session 由编排器创建：工具授权来自智能体 Spec，取证循环通过 MCP 调用。
+    """
     rule_findings, rule_stats = rules.scan(ctx, is_low_value)
     certain_rules = [
         item for item in rule_findings if item.get("confidence") == "certain"
@@ -422,7 +448,7 @@ def run(ctx, provider, system_prompt, deadline, report, is_low_value, token_budg
             "sampled_lines": sum(len(item["lines"]) for item in candidates),
         }
 
-    from apps.ai_review.orchestrator import TOOL_SPECS
+    tool_specs = session.tool_specs() if session is not None else []
 
     suspicions = (payload.get("suspicions") or [])[:MAX_SUSPICIONS]
     confirmed = []
@@ -455,7 +481,8 @@ def run(ctx, provider, system_prompt, deadline, report, is_low_value, token_budg
                         ),
                     },
                 ],
-                tools=TOOL_SPECS,
+                tools=tool_specs,
+                session=session,
                 max_steps=config.deep_steps(),
                 deadline=deadline,
                 budget=token_budget,
@@ -465,7 +492,7 @@ def run(ctx, provider, system_prompt, deadline, report, is_low_value, token_budg
                 ctx, item.get("file_path", ""), int(item.get("line_no") or 0)
             )
             try:
-                verdict, part_tokens, part_steps, _ = _fallback_verdict(
+                verdict, part_tokens, part_steps, part_trace = _fallback_verdict(
                     ctx, provider, item, snippet, deadline, token_budget
                 )
             except Exception:  # noqa: BLE001 - 兜底也失败才交给人
@@ -480,8 +507,6 @@ def run(ctx, provider, system_prompt, deadline, report, is_low_value, token_budg
                     }
                 )
                 continue
-            tokens += part_tokens
-            steps += part_steps
         tokens += part_tokens
         steps += part_steps
         trace.extend(part_trace)
@@ -527,7 +552,8 @@ def run(ctx, provider, system_prompt, deadline, report, is_low_value, token_budg
                         ),
                     },
                 ],
-                tools=TOOL_SPECS,
+                tools=tool_specs,
+                session=session,
                 max_steps=config.deep_steps(),
                 deadline=deadline,
                 budget=token_budget,
@@ -535,7 +561,7 @@ def run(ctx, provider, system_prompt, deadline, report, is_low_value, token_budg
         except Exception as exc:  # noqa: BLE001 - 取证失败走兜底
             snippet = _snippet(ctx, rule["file_path"], rule["line_no"])
             try:
-                verdict, part_tokens, part_steps, _ = _fallback_verdict(
+                verdict, part_tokens, part_steps, part_trace = _fallback_verdict(
                     ctx,
                     provider,
                     {"why": rule["title"]},
@@ -555,8 +581,6 @@ def run(ctx, provider, system_prompt, deadline, report, is_low_value, token_budg
                     }
                 )
                 continue
-            tokens += part_tokens
-            steps += part_steps
         tokens += part_tokens
         steps += part_steps
         trace.extend(part_trace)

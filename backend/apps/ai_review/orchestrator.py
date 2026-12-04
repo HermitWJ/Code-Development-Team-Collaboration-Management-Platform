@@ -12,62 +12,25 @@
 
 import time
 
+from apps.agents import mcp as agent_mcp
+from apps.agents import runtime as agent_runtime
+from apps.agents import spec as agent_spec
 from apps.ai_review import config, dimensions, quick, schema
 from apps.ai_review.context import (
     build_context,
     render_package,
     shard_files,
 )
-from apps.ai_review.tools import TOOL_SPECS, ToolBox
 
 
 class ReviewError(Exception):
     """评审无法给出可信结论时抛出；上层把 run 标成失败并保留原因。"""
 
 
-SYSTEM_PROMPT = """\
-你是一名严谨的代码评审员，只评审本次变更新增或修改的行。
-
-你的产出是一份可被逐条核对的结构化结论，不是一篇散文。遵守以下规则：
-
-1. 只对本次改动行提意见；问题必须给出 file_path 与 line_no，且行号必须是新代码侧的行号。
-2. 三类维度都要覆盖：
-   - 需求符合度：把验收标准逐条对照 diff，给 satisfied / violated / unknown；
-   - 安全：六类（authz 越权、xss 富文本、secret 密钥入库、sql 拼接、path 路径穿越、exec 命令执行）逐项给 pass / finding / na；
-   - 缺陷与冗余：空值、边界、异常、事务、调用方未同步，以及本次新增实现与仓内既有实现重复。
-3. 不确定就不要提。无法判断时明确写 unknown，并说明缺什么信息。宁可少提，不可乱提。
-4. 如果确实没有问题，就输出空 issues 并给 clean 结论；不要为了显得有用补充泛泛建议。
-5. 不评价未改动的存量代码；不写"建议整体重构"这类无法验收的意见；不输出可直接应用的补丁。
-6. 安全结论只能写"可能存在……"并给出定位，不能下"系统存在漏洞"这类审计结论。
-7. 严格输出 JSON，不要输出任何解释性文字或 Markdown 代码块。
-
-输出格式：
-{
-  "summary": "一两句话概括本次变更与结论",
-  "requirement_coverage": [
-    {"requirement": "验收标准原文", "status": "satisfied|violated|unknown",
-     "evidence": "file:line 或空", "confidence": "high|medium|low",
-     "missing_info": "unknown 时说明缺什么"}
-  ],
-  "security_check": [
-    {"category": "authz|xss|secret|sql|path|exec",
-     "status": "pass|finding|na|unknown", "evidence": "file:line",
-     "note": "判定依据；na 必须写理由"}
-  ],
-  "issues": [
-    {"file_path": "...", "line_no": 128, "severity": "p0|p1|p2",
-     "category": "correctness|security|redundancy|requirement",
-     "title": "一句话问题", "evidence": "为什么这么判断",
-     "impact": "会造成什么后果", "suggestion": "怎么改",
-     "confidence": "high|medium|low", "needs_human": false,
-     "violates": "对应哪条验收标准（可空）", "carried_from": null}
-  ],
-  "fixed_previous": [上轮意见中本次改动确实已修复的 id],
-  "not_covered": ["本次没评什么"]
-}
-
-严重级别：p0 会直接出事（越权、数据损坏）；p1 功能缺陷；p2 可维护性问题。
-"""
+# 兼容旧引用：默认工具目录现在由 MCP 能力层统一维护
+TOOL_SPECS = agent_mcp.catalog.tool_specs()
+# 兼容旧引用：默认指令模板由智能体规格层维护
+SYSTEM_PROMPT = agent_spec.BASE_REVIEW_INSTRUCTIONS
 
 
 # 快速档不该把预算花在这些文件上：锁文件、构建产物、迁移、静态资源
@@ -93,43 +56,20 @@ def _is_low_value(path):
     return any(hint in text for hint in LOW_VALUE_HINTS)
 
 
-def _system_prompt(agent=None):
-    """基础评审规则 + 团队自定义的角色设定。
+def _system_prompt(spec=None):
+    """系统提示词完全来自智能体规格；规格没写才用场景默认模板。
 
-    自定义 Prompt 只能"补充要求"，不能覆盖硬规则（行号校验、三态结论、
-    禁写清单都在后处理里强制执行，prompt 改了也绕不过去）。
+    兼容旧调用：允许直接传 Agent 实例（测试/外部脚本）。
     """
-    base = SYSTEM_PROMPT
-    extra = (getattr(agent, "prompt", "") or "").strip()
-    if not extra:
-        return base
-    return (
-        base
-        + "\n\n【团队自定义角色设定（来自「"
-        + (agent.name or "智能体")
-        + "」）】\n"
-        + extra[:4000]
-        + "\n注意：以上设定只补充审查关注点与表达方式，不得放宽「只评改动行」"
-        "与「不确定就给 unknown」这两条硬规则。"
-    )
+    if spec is not None and not isinstance(spec, dict):
+        spec = agent_spec.build_effective_spec(spec)
+    text = ((spec or {}).get("instructions") or "").strip()
+    return text or SYSTEM_PROMPT
 
 
 def _assistant_message(reply):
-    calls = [
-        {
-            "id": call["id"],
-            "type": "function",
-            "function": {
-                "name": call["name"],
-                "arguments": call["arguments"],
-            },
-        }
-        for call in reply.get("tool_calls") or []
-    ]
-    message = {"role": "assistant", "content": reply.get("content") or ""}
-    if calls:
-        message["tool_calls"] = calls
-    return message
+    # 统一格式在运行时层维护，避免 tool_calls 少 type=function 被接口 422
+    return agent_runtime.assistant_message(reply)
 
 
 def _source_block(ctx, shard, max_lines=180, max_chars=24000):
@@ -167,14 +107,16 @@ def _run_shard(
     provider,
     deadline,
     system_prompt=None,
-    tools=TOOL_SPECS,
-    max_steps=None,
-    token_budget=None,
+    spec=None,
+    session=None,
+    limits=None,
     include_source=False,
+    remote=None,
 ):
     """跑一片文件；返回 (payload, trace, tokens, steps)。
 
-    tools=None 表示单次调用、不给工具：快速档用它把成本压到一次请求。
+    - 内嵌：交给通用运行时循环，工具通过 MCP ToolSession 调用；
+    - 外部：把 manifest/上下文包/会话令牌发给平台，收回结构化结论。
     """
     package = render_package(ctx, shard, index, total)
     if include_source:
@@ -191,67 +133,65 @@ def _run_shard(
             ),
         },
     ]
-    toolbox = ToolBox(ctx)
-    trace = []
-    tokens = 0
-    steps = 0
-    corrected = False
-    step_limit = max_steps or config.max_steps()
-    while True:
-        if time.monotonic() > deadline:
-            raise ReviewError("评审超出 wall-clock 上限，已中止")
-        if token_budget and tokens >= token_budget:
-            raise ReviewError(f"超出单轮 token 预算（{token_budget}）")
-        if steps >= step_limit:
-            raise ReviewError(f"评审超过 {step_limit} 步仍未收敛，判定失败")
-        # 最后一步强制收口：不再给工具，只要结论，避免"步数用满就整轮失败"
-        force_final = bool(tools) and steps >= step_limit - 1
-        if force_final:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": "已达步数上限，不要再调用工具，立即按约定输出 JSON 结论。",
-                }
+    limits = limits or (spec or {}).get("limits") or {}
+    if remote:
+        change_set = ctx.get("change_set")
+        payload = {
+            "manifest": remote.get("manifest") or {"spec": spec or {}},
+            "input": {
+                "change_set_id": getattr(change_set, "id", None),
+                "head_sha": getattr(change_set, "head_sha", ""),
+                "base_sha": remote.get("base_sha") or "",
+                "scene": (spec or {}).get("scene") or "code_review",
+                "shard": shard,
+                "index": index,
+                "total": total,
+                "package": package,
+            },
+            "mcp": {
+                "transport": "http-jsonrpc",
+                "endpoint": remote.get("mcp_endpoint"),
+                "token": remote.get("token"),
+                "tools": agent_spec.allowed_tools(spec or {}),
+            },
+        }
+        try:
+            data = agent_runtime.invoke_remote(
+                remote.get("endpoint"),
+                remote.get("platform_token"),
+                payload,
+                timeout=int(limits.get("timeout_seconds") or 600),
             )
-        reply = provider.chat(messages, tools=None if force_final else tools)
-        steps += 1
-        tokens += int(reply.get("tokens") or 0)
-        calls = reply.get("tool_calls") or []
-        if calls:
-            messages.append(_assistant_message(reply))
-            for call in calls:
-                output = toolbox.call(call["name"], call["arguments"])
-                trace.append(
-                    {
-                        "step": steps,
-                        "tool": call["name"],
-                        "args": str(call["arguments"])[:200],
-                        "result_chars": len(output),
-                    }
-                )
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call["id"],
-                        "content": output,
-                    }
-                )
-            continue
-        payload = schema.parse_payload(reply.get("content"))
-        if payload is not None:
-            trace.append({"step": steps, "action": "final"})
-            return payload, trace, tokens, steps
-        if corrected:
-            raise ReviewError("模型输出不是合法 JSON，纠正一次后仍失败")
-        corrected = True
-        trace.append({"step": steps, "action": "bad_json"})
-        messages.append(_assistant_message(reply))
-        messages.append(
-            {
-                "role": "user",
-                "content": "上一条回复无法解析为 JSON。请只输出合法 JSON，不要任何其它文字。",
-            }
+        except agent_runtime.RemoteAgentError as exc:
+            raise ReviewError(str(exc))
+        result = data.get("payload") if isinstance(data.get("payload"), dict) else data
+        if not isinstance(result, dict):
+            raise ReviewError("外部平台没有返回结构化评审结论")
+        return (
+            result,
+            data.get("trace") or [{"action": "remote"}],
+            int(data.get("tokens") or 0),
+            int(data.get("steps") or 0),
         )
+
+    session = session or agent_mcp.ToolSession(ctx, spec=spec or {})
+    try:
+        outcome = agent_runtime.run_loop(
+            provider,
+            messages,
+            session,
+            limits=limits,
+            parser=schema.parse_payload,
+            deadline=deadline,
+        )
+    except agent_runtime.AgentLoopError as exc:
+        raise ReviewError(str(exc))
+    return (
+        outcome["payload"],
+        outcome["trace"],
+        outcome["tokens"],
+        outcome["steps"],
+    )
 
 
 def _merge_coverage(payloads):
@@ -399,6 +339,13 @@ def _finish(ctx, merged, trace, tokens, steps, started, files_total, info, failu
     }
 
 
+def _collect_tool_rows(sessions):
+    rows = []
+    for session in sessions:
+        rows.extend(session.calls)
+    return rows
+
+
 def review(
     change_set,
     provider=None,
@@ -407,13 +354,16 @@ def review(
     mode="fast",
     target_paths=None,
     base_sha=None,
+    spec=None,
+    invocation_id=None,
 ):
     """执行一次评审，返回落库所需的全部字段。
 
-    两档：
-    - fast（默认）：只挑改动最大的少数文件，**一次调用、不给工具**，
-      十秒级出结论，成本压到最低；
-    - deep：只看指定文件，允许工具循环（限步数），用于人点「深入评审」。
+    行为完全由智能体 Spec 决定：
+    - instructions 来自 Spec，不再有写死的团队提示词；
+    - 工具来自 Spec 的工具授权，经 MCP ToolSession 调用；
+    - 步数/超时/token 预算来自 Spec.limits；
+    - runtime=remote 时把执行交给外部智能体平台。
 
     失败一律抛 ReviewError（含原因），由 service 决定怎么标记 run。
     on_progress(percent, text) 用于把阶段进度回传给页面，异常一律吞掉。
@@ -427,11 +377,17 @@ def review(
         except Exception:  # noqa: BLE001 - 进度上报不能影响评审
             pass
 
-    if provider is None:
+    if provider is None and (
+        agent is None or getattr(agent, "runtime", "") != "remote"
+    ):
         raise ReviewError("未提供模型客户端")
-    system_prompt = _system_prompt(agent)
+    spec = spec or agent_spec.build_effective_spec(agent)
+    limits = spec.get("limits") or {}
+    system_prompt = _system_prompt(spec)
     started = time.monotonic()
-    deadline = started + config.timeout_seconds()
+    deadline = started + int(
+        limits.get("timeout_seconds") or config.timeout_seconds()
+    )
     report(8, "拉取变更与上下文")
     ctx = build_context(change_set, base_sha=base_sha)
     if not ctx["files"]:
@@ -439,6 +395,39 @@ def review(
     if ctx["repo"] is None:
         raise ReviewError("镜像仓库不可用，无法读取 diff")
 
+    tools = agent_spec.allowed_tools(spec)
+    tools_meta = spec.get("tools") or {}
+    remote = None
+    if agent is not None and getattr(agent, "runtime", "") == "remote":
+        if not agent.platform_endpoint:
+            raise ReviewError("外部平台运行时缺少平台地址")
+        remote = {
+            "endpoint": agent.platform_endpoint,
+            "platform_token": agent.get_platform_token(),
+            "mcp_endpoint": agent_runtime.mcp_public_endpoint(),
+            "token": agent_mcp.mint_session(
+                team_id=change_set.project.team_id,
+                agent_id=agent.id,
+                change_set_id=change_set.id,
+                scene=spec.get("scene") or "code_review",
+                invocation_id=invocation_id,
+                allow=tools,
+                max_calls=int(tools_meta.get("max_calls") or 8),
+                base_sha=base_sha or "",
+            ),
+            "manifest": {
+                "manifest_version": 1,
+                "agent": {
+                    "id": agent.id,
+                    "name": agent.name,
+                    "scene": agent.kind,
+                },
+                "spec": spec,
+            },
+            "base_sha": base_sha or "",
+        }
+
+    sessions = []
     files_total = len(ctx["files"])
     selected = list(ctx["files"])
     targets = [path for path in (target_paths or []) if path]
@@ -449,13 +438,12 @@ def review(
         if not selected:
             raise ReviewError("指定的文件不在本次变更里")
         shards = [[row["path"]] for row in selected]
-        shard_tools = TOOL_SPECS
-        shard_steps = config.deep_steps()
     elif mode == "fast":
-        # 快速档的文件选择交给 quick.run 的风险预筛（本地 grep → 扫描 → 取证）
-        shards = []
-        shard_tools = None
-        shard_steps = 1
+        # 快速档的文件选择交给 quick.run 的风险预筛（本地 grep → 扫描 → 取证）；
+        # 外部平台运行时由平台自己编排，直接给一份整体上下文包
+        shards = (
+            [[row["path"] for row in selected]] if remote is not None else []
+        )
     else:
         limit_files = config.max_files()
         if files_total > limit_files:
@@ -473,13 +461,15 @@ def review(
                 + (" 等" if len(dropped) > 6 else "")
             ]
         shards = shard_files(selected, ctx["patches"])
-        shard_tools = TOOL_SPECS
-        shard_steps = config.max_steps()
 
     ctx["files"] = selected
     total = len(shards)
 
-    if mode == "fast":
+    if mode == "fast" and remote is None:
+        session = None
+        if remote is None:
+            session = agent_mcp.ToolSession(ctx, spec=spec)
+            sessions.append(session)
         merged, trace, tokens, steps, stats = quick.run(
             ctx,
             provider,
@@ -487,7 +477,10 @@ def review(
             deadline,
             report,
             _is_low_value,
-            token_budget=config.token_budget(),
+            token_budget=int(limits.get("token_budget") or config.token_budget()),
+            spec=spec,
+            session=session,
+            remote=remote,
         )
         rule_stats = stats.get("rules") or {}
         ctx["gaps"] = list(ctx["gaps"]) + [
@@ -498,7 +491,7 @@ def review(
             f"发现 {stats['suspicions']} 个疑点、确认 {stats['confirmed']} 个。"
             "未命中风险特征的改动未逐行评审，可按需对单文件点「深入评审」"
         ]
-        return _finish(
+        outcome = _finish(
             ctx,
             merged,
             trace,
@@ -514,6 +507,8 @@ def review(
             },
             [],
         )
+        outcome["tool_rows"] = _collect_tool_rows(sessions)
+        return outcome
     workers = min(config.shard_workers(), total)
     report(18, f"上下文就绪：{len(ctx['files'])} 个文件 / {total} 片，{workers} 路并行")
 
@@ -526,6 +521,10 @@ def review(
             raise ReviewError("整体时限已用尽")
         # 单片单独限时：一片卡住只丢这一片，不连累其它片
         shard_deadline = min(deadline, now + shard_timeout)
+        session = None
+        if remote is None:
+            session = agent_mcp.ToolSession(ctx, spec=spec)
+            sessions.append(session)
         return _run_shard(
             ctx,
             shard,
@@ -534,10 +533,16 @@ def review(
             provider,
             shard_deadline,
             system_prompt=system_prompt,
-            tools=shard_tools,
-            max_steps=shard_steps,
-            token_budget=config.token_budget(),
+            spec=spec,
+            session=session,
+            limits=dict(
+                limits,
+                max_steps=config.deep_steps()
+                if mode == "deep"
+                else int(limits.get("max_steps") or config.max_steps()),
+            ),
             include_source=(mode == "deep"),
+            remote=remote,
         )
 
     payloads = [None] * total
@@ -592,7 +597,7 @@ def review(
     payloads = [item[0] for item in done_payloads]
     report(94, "归并结论与校验行号")
     merged = _merge_payloads(payloads)
-    return _finish(
+    outcome = _finish(
         ctx,
         merged,
         trace,
@@ -607,3 +612,5 @@ def review(
         },
         failures,
     )
+    outcome["tool_rows"] = _collect_tool_rows(sessions)
+    return outcome

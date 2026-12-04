@@ -190,6 +190,9 @@ def trigger_review(
         prompt_version=prompt_version,
         rules_version=rules_version,
         agent=resolved_agent,
+        agent_version=(
+            resolved_agent.active_version if resolved_agent else None
+        ),
         provider=(
             provider.name
             if provider
@@ -292,7 +295,8 @@ def _set_progress(run, percent, text):
 def execute_review(run, provider=None):
     """执行一轮评审：读上下文 → agent 循环 → 校验 → 落库。
 
-    失败保持 run 的失败态与原因，绝不落半份意见。
+    失败保持 run 的失败态与原因，绝不落半份意见；无论成败都写一条
+    AgentInvocation，保证调用量与失败率可量化。
     """
     # 抢占式启动：只有把 queued 改成 running 的那一方真正执行，
     # 防止后台线程与 worker 同时领到同一轮任务
@@ -308,18 +312,31 @@ def execute_review(run, provider=None):
         run.refresh_from_db()
         return run
     run.refresh_from_db()
+    spec = agents_service.build_spec(run.agent) if run.agent_id else None
+    invocation = agents_service.start_invocation(
+        run.agent,
+        run.change_set.project.team,
+        scene="code_review",
+        change_set=run.change_set,
+        review_run=run,
+        mode=run.mode,
+        input_summary=f"{run.change_set.branch_name}@{run.head_sha[:10]}",
+    )
     client = provider
-    if client is None:
-        if run.agent_id:
-            try:
+    remote_runtime = bool(
+        run.agent_id and run.agent.runtime == "remote"
+    )
+    if client is None and not remote_runtime:
+        try:
+            if run.agent_id:
                 client = agents_service.build_provider(run.agent)
-            except providers.ProviderError as exc:
-                return _fail(run, str(exc))
-        else:
-            try:
+            else:
                 client = providers.get_provider()
-            except providers.ProviderError as exc:
-                return _fail(run, str(exc))
+        except providers.ProviderError as exc:
+            agents_service.finish_invocation(
+                invocation, status="failed", error=str(exc), spec=spec
+            )
+            return _fail(run, str(exc))
     try:
         outcome = orchestrator.review(
             run.change_set,
@@ -329,13 +346,38 @@ def execute_review(run, provider=None):
             mode=run.mode,
             target_paths=run.target_paths,
             base_sha=run.base_sha or None,
+            spec=spec,
+            invocation_id=invocation.id if invocation else None,
         )
     except orchestrator.ReviewError as exc:
+        agents_service.finish_invocation(
+            invocation, status="failed", error=str(exc), spec=spec
+        )
         return _fail(run, str(exc))
     except providers.ProviderError as exc:
+        agents_service.finish_invocation(
+            invocation, status="failed", error=str(exc), spec=spec
+        )
         return _fail(run, str(exc))
     except Exception as exc:  # noqa: BLE001 - 未预期异常也要留下可读原因
+        agents_service.finish_invocation(
+            invocation,
+            status="failed",
+            error=f"{type(exc).__name__}: {exc}",
+            spec=spec,
+        )
         return _fail(run, f"{type(exc).__name__}: {exc}")
+    agents_service.finish_invocation(
+        invocation,
+        status="done",
+        verdict=outcome["result"].get("verdict", ""),
+        tokens_total=outcome.get("tokens") or 0,
+        steps=outcome.get("steps") or 0,
+        duration_ms=outcome.get("duration_ms") or 0,
+        trace=outcome.get("trace") or [],
+        tool_rows=outcome.get("tool_rows") or [],
+        spec=spec,
+    )
     agents_service.mark_used(run.agent)
     _persist(run, outcome)
     return run
