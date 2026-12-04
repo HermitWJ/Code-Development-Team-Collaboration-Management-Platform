@@ -11,10 +11,11 @@ export const agentApi = {
     request(`/teams/${teamId}/agents/${agentId}/`, { method: 'PATCH', data }),
   remove: (teamId, agentId) =>
     request(`/teams/${teamId}/agents/${agentId}/`, { method: 'DELETE' }),
-  // action: publish / archive / draft
-  publish: (teamId, agentId, action) =>
+  // action: publish / archive / draft；publish 可带 {bump, major, minor, note}
+  publish: (teamId, agentId, action, data) =>
     request(`/teams/${teamId}/agents/${agentId}/publish/${action}/`, {
       method: 'POST',
+      data: data || {},
     }),
   star: (teamId, agentId) =>
     request(`/teams/${teamId}/agents/${agentId}/star/`, { method: 'POST' }),
@@ -25,4 +26,15 @@ export const agentApi = {
       method: 'POST',
       data: { message },
     }),
+  // 平台化：版本 / manifest / 度量 / 调用流水
+  versions: (teamId, agentId) =>
+    request(`/teams/${teamId}/agents/${agentId}/versions/`),
+  manifest: (teamId, agentId) =>
+    request(`/teams/${teamId}/agents/${agentId}/manifest/`),
+  metrics: (teamId, agentId, days = 30) =>
+    request(`/teams/${teamId}/agents/${agentId}/metrics/`, {
+      params: { days },
+    }),
+  invocations: (teamId, agentId) =>
+    request(`/teams/${teamId}/agents/${agentId}/invocations/`),
 }
