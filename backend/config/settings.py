@@ -29,9 +29,18 @@ def _load_env_file(path):
 
 _load_env_file(BASE_DIR / ".env")
 
+
+def _env_bool(key, default):
+    raw = os.environ.get(key)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 # 仅用于本地开发；生产必须由环境变量注入，不要提交真实密钥
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key-do-not-use-in-prod")
-DEBUG = os.environ.get("DJANGO_DEBUG", "true").lower() in ("1", "true", "yes")
+DEV_SECRET_KEY = "dev-only-insecure-key-do-not-use-in-prod"
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or DEV_SECRET_KEY
+DEBUG = _env_bool("DJANGO_DEBUG", True)
 # 生产必须显式给域名；线上不配这一项，所有请求都会被 Django 拦成 400
 ALLOWED_HOSTS = [
     host.strip()
@@ -39,6 +48,41 @@ ALLOWED_HOSTS = [
         "ALLOWED_HOSTS", "127.0.0.1,localhost,testserver"
     ).split(",")
     if host.strip()
+]
+# 生产用 HTTP 对外时由 Nginx 反代过来，这里显式声明信任代理传来的协议头
+if _env_bool("TRUST_X_FORWARDED_PROTO", False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# 失败即关闭：生产（DEBUG=false）仍用开发默认密钥时直接拒绝启动，
+# 避免带着"人人可见"的 SECRET_KEY 上线（session / Agent 密钥都依赖它）
+if not DEBUG and SECRET_KEY == DEV_SECRET_KEY:
+    from django.core.exceptions import ImproperlyConfigured
+
+    raise ImproperlyConfigured(
+        "生产环境必须通过 DJANGO_SECRET_KEY 注入随机密钥（当前仍是开发默认值）"
+    )
+
+# ---- 传输与会话安全（默认跟随 DEBUG；可用环境变量单独覆盖） ----
+SESSION_COOKIE_SECURE = _env_bool("SESSION_COOKIE_SECURE", not DEBUG)
+CSRF_COOKIE_SECURE = _env_bool("CSRF_COOKIE_SECURE", not DEBUG)
+SESSION_COOKIE_HTTPONLY = True
+CSRF_COOKIE_HTTPONLY = False  # 前端需从 cookie 读取 csrftoken 的场景保留可读
+SESSION_COOKIE_SAMESITE = os.environ.get("SESSION_COOKIE_SAMESITE", "Lax")
+CSRF_COOKIE_SAMESITE = os.environ.get("CSRF_COOKIE_SAMESITE", "Lax")
+X_FRAME_OPTIONS = "DENY"
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "same-origin"
+# 是否强制 HTTPS 跳转与 HSTS 交给部署方决定：反代配置不当时强制跳转会死循环
+SECURE_SSL_REDIRECT = _env_bool("SECURE_SSL_REDIRECT", False)
+SECURE_HSTS_SECONDS = int(os.environ.get("SECURE_HSTS_SECONDS", "0"))
+if SECURE_HSTS_SECONDS:
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = _env_bool("SECURE_HSTS_PRELOAD", False)
+# 反代/网关层终止 TLS 时，CSRF 校验需要显式信任线上域名（逗号分隔）
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",")
+    if origin.strip()
 ]
 
 INSTALLED_APPS = [
@@ -130,6 +174,18 @@ REST_FRAMEWORK = {
         "rest_framework.authentication.SessionAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    # 全局限流：防止撞库、刷接口与预览接口被当成免费模型代理滥用。
+    # 单进程默认缓存即可兜底；多进程部署想把限额做成全局精确值需接 Redis。
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": os.environ.get("THROTTLE_ANON", "60/min"),
+        "user": os.environ.get("THROTTLE_USER", "600/min"),
+        # 登录单独限得更紧：同一 IP 每分钟最多 10 次，显著抬高撞库成本
+        "login": os.environ.get("THROTTLE_LOGIN", "10/min"),
+    },
     "DEFAULT_PAGINATION_CLASS": "apps.common.pagination.StandardPagination",
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "apps.common.exceptions.api_exception_handler",
@@ -185,3 +241,7 @@ AI_REVIEW_MAX_FILE_LINES = int(os.environ.get("AI_REVIEW_MAX_FILE_LINES", "200")
 AI_REVIEW_MAX_FILE_READS = int(os.environ.get("AI_REVIEW_MAX_FILE_READS", "6"))
 AI_REVIEW_PROMPT_VERSION = os.environ.get("AI_REVIEW_PROMPT_VERSION", "v1")
 AI_REVIEW_TEMPERATURE = float(os.environ.get("AI_REVIEW_TEMPERATURE", "0.2"))
+# 智能体平台：外部运行时回连本系统 MCP 的地址。
+# 生产必须配绝对地址（如 https://collab.example.com/api/v1/mcp/），
+# 否则外部平台拿到的相对路径无法访问。
+AGENT_MCP_PUBLIC_URL = os.environ.get("AGENT_MCP_PUBLIC_URL", "")
