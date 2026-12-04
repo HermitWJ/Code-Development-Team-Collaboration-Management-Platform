@@ -32,20 +32,12 @@ from apps.code.serializers import (
 )
 from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
-from apps.common.permissions import IsTeamMember
-from apps.stories.models import BranchCommit, Project
+from apps.common.permissions import MANAGER_ROLES, IsTeamMember
+from apps.stories.models import BranchCommit
 from apps.stories.services import build_repo_links
 from apps.teams.models import TeamMember
 
-MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
 LIST_LIMIT = 200
-
-
-def get_project(team, project_id):
-    project = Project.objects.filter(id=project_id, team=team).first()
-    if project is None:
-        raise ApiError(404, "PROJECT_NOT_FOUND", "项目不存在")
-    return project
 
 
 class ChangeSetListCreateView(TeamContextMixin, APIView):
@@ -104,7 +96,7 @@ class ChangeSetListCreateView(TeamContextMixin, APIView):
         serializer = ChangeSetCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         payload = serializer.validated_data
-        project = get_project(team, payload["project_id"])
+        project = self.get_project(team, payload["project_id"])
         assignee_id = payload.get("assignee_id")
         if assignee_id:
             if not TeamMember.objects.filter(

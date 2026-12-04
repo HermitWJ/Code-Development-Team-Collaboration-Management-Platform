@@ -32,3 +32,19 @@ class TeamContextMixin:
         if story is None:
             raise ApiError(404, "STORY_NOT_FOUND", "需求单不存在")
         return story
+
+    def get_project(self, team, project_id, required=True):
+        """取本团队下的项目；别团队的项目一律按不存在处理。
+
+        required=False 时允许不传 project_id，返回 None（列表类接口用）。
+        """
+        from apps.stories.models import Project
+
+        if not project_id:
+            if required:
+                raise ApiError(400, "INVALID_PARAM", "请指定项目")
+            return None
+        project = Project.objects.filter(id=project_id, team=team).first()
+        if project is None:
+            raise ApiError(404, "PROJECT_NOT_FOUND", "项目不存在")
+        return project

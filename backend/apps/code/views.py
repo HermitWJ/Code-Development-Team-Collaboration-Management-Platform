@@ -28,12 +28,11 @@ from apps.code.serializers import CodeBranchSerializer
 from apps.code.sync_service import enqueue_branch_sync, sync_branch, sync_project
 from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
-from apps.common.permissions import IsTeamMember
+from apps.common.permissions import MANAGER_ROLES, IsTeamMember
 from apps.stories.models import BranchCommit, Project, Story
 from apps.teams.models import TeamMember
 from apps.teams.serializers import validate_repo_url
 
-MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
 GRAPH_NODE_LIMIT = 500
 # 基线树只给最近 N 条现算统计：每条一次 git 调用，全量算会让接口变慢
 GRAPH_BASE_STATS_LIMIT = 30
@@ -42,15 +41,6 @@ GRAPH_CACHE_SECONDS = 15
 PREVIEW_LIMIT = 50
 # 自动同步节流：项目 id -> 上次自动同步时间戳（进程内即可，丢了最多多同步一次）
 _AUTO_SYNC_AT = {}
-
-
-def get_project(team, project_id):
-    if not project_id:
-        raise ApiError(400, "INVALID_PARAM", "请指定项目")
-    project = Project.objects.filter(id=project_id, team=team).first()
-    if project is None:
-        raise ApiError(404, "PROJECT_NOT_FOUND", "项目不存在")
-    return project
 
 
 def verify_signature(request, body):
@@ -77,7 +67,7 @@ class CodeBranchListView(TeamContextMixin, APIView):
 
     def get(self, request, team_id):
         team, _ = self.get_team_context(request)
-        project = get_project(team, request.query_params.get("project_id"))
+        project = self.get_project(team, request.query_params.get("project_id"))
         rows = CodeBranch.objects.filter(project=project)
         return Response(
             {
@@ -114,7 +104,7 @@ class CodeGraphView(TeamContextMixin, APIView):
 
     def get(self, request, team_id):
         team, _ = self.get_team_context(request)
-        project = get_project(team, request.query_params.get("project_id"))
+        project = self.get_project(team, request.query_params.get("project_id"))
         branch = (request.query_params.get("branch") or "").strip()
         base_branch = (
             request.query_params.get("base") or project.main_branch or "main"
@@ -403,7 +393,7 @@ class CodeStoryBranchView(TeamContextMixin, APIView):
 
     def get(self, request, team_id):
         team, _ = self.get_team_context(request)
-        project = get_project(team, request.query_params.get("project_id"))
+        project = self.get_project(team, request.query_params.get("project_id"))
         base_branch = project.main_branch or "main"
         stories = list(
             Story.objects.filter(team=team, project=project, is_deleted=False)
@@ -575,7 +565,7 @@ class CodeSyncNowView(TeamContextMixin, APIView):
 
     def post(self, request, team_id):
         team, _ = self.get_team_context(request, required_roles=MANAGER_ROLES)
-        project = get_project(team, request.data.get("project_id"))
+        project = self.get_project(team, request.data.get("project_id"))
         branch = (request.data.get("branch_name") or "").strip()
         if not branch:
             result = sync_project(project, source="manual")
@@ -596,7 +586,7 @@ class CodeAutoSyncView(TeamContextMixin, APIView):
 
     def post(self, request, team_id):
         team, _ = self.get_team_context(request)
-        project = get_project(team, request.data.get("project_id"))
+        project = self.get_project(team, request.data.get("project_id"))
         now = time.time()
         last = _AUTO_SYNC_AT.get(project.id, 0)
         if now - last < self.THROTTLE_SECONDS:

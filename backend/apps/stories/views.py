@@ -15,7 +15,7 @@ from apps.code.review_service import gate_for_story
 from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
 from apps.common.pagination import StandardPagination
-from apps.common.permissions import IsTeamMember
+from apps.common.permissions import MANAGER_ROLES, IsTeamMember
 from apps.stories.models import BranchCommit, Project, Story, StoryTransition
 from apps.stories.serializers import (
     BranchCommitSerializer,
@@ -44,7 +44,6 @@ from apps.stories.services import (
 from apps.teams.models import TeamMember
 from apps.teams.serializers import user_brief
 
-MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
 ALLOWED_ORDERING = {"no_seq", "updated_at", "created_at"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
@@ -279,12 +278,18 @@ class ProjectListCreateView(TeamContextMixin, APIView):
     permission_classes = [IsAuthenticated, IsTeamMember]
 
     def get(self, request, team_id):
-        team, _ = self.get_team_context(request)
+        team, membership = self.get_team_context(request)
         rows = Project.objects.filter(team=team).order_by("id")
-        return Response(ProjectSerializer(rows, many=True).data)
+        return Response(
+            ProjectSerializer(
+                rows,
+                many=True,
+                context={"can_manage": membership.role in MANAGER_ROLES},
+            ).data
+        )
 
     def post(self, request, team_id):
-        team, _ = self.get_team_context(request, required_roles=MANAGER_ROLES)
+        team, membership = self.get_team_context(request, required_roles=MANAGER_ROLES)
         serializer = ProjectCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -295,35 +300,43 @@ class ProjectListCreateView(TeamContextMixin, APIView):
             # webhook 定位串：URL 里带它，服务端反查是哪个项目
             project.webhook_token = secrets.token_urlsafe(24)
             project.save(update_fields=["webhook_token"])
-        return Response(ProjectSerializer(project).data, status=201)
+        return Response(
+            ProjectSerializer(
+                project, context={"can_manage": membership.role in MANAGER_ROLES}
+            ).data,
+            status=201,
+        )
 
 
 class ProjectDetailView(TeamContextMixin, APIView):
     permission_classes = [IsAuthenticated, IsTeamMember]
 
-    def _project(self, team, project_id):
-        project = Project.objects.filter(id=project_id, team=team).first()
-        if project is None:
-            raise ApiError(404, "PROJECT_NOT_FOUND", "项目不存在")
-        return project
-
     def get(self, request, team_id, project_id):
-        team, _ = self.get_team_context(request)
-        return Response(ProjectSerializer(self._project(team, project_id)).data)
+        team, membership = self.get_team_context(request)
+        return Response(
+            ProjectSerializer(
+                self.get_project(team, project_id),
+                context={"can_manage": membership.role in MANAGER_ROLES},
+            ).data
+        )
 
     def patch(self, request, team_id, project_id):
-        team, _ = self.get_team_context(request, required_roles=MANAGER_ROLES)
-        project = self._project(team, project_id)
+        team, membership = self.get_team_context(request, required_roles=MANAGER_ROLES)
+        project = self.get_project(team, project_id)
         serializer = ProjectUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         for field, value in serializer.validated_data.items():
             setattr(project, field, value)
         project.save(update_fields=list(serializer.validated_data.keys()) or None)
-        return Response(ProjectSerializer(project).data)
+        return Response(
+            ProjectSerializer(
+                project, context={"can_manage": membership.role in MANAGER_ROLES}
+            ).data
+        )
 
     def delete(self, request, team_id, project_id):
         team, _ = self.get_team_context(request, required_roles=MANAGER_ROLES)
-        project = self._project(team, project_id)
+        project = self.get_project(team, project_id)
         project.delete()
         return Response(status=204)
 

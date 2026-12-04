@@ -3,10 +3,10 @@ import re
 from rest_framework import serializers
 
 from apps.common.exceptions import ApiError
+from apps.common.validators import REPO_URL_PATTERN
 from apps.teams.models import Team, TeamMember
 
 SLUG_PATTERN = re.compile(r"^[A-Z0-9]{2,16}$")
-REPO_URL_PATTERN = re.compile(r"^(https?://|ssh://|git@)[\w.\-@:/~]+$", re.IGNORECASE)
 
 
 def user_brief(user):

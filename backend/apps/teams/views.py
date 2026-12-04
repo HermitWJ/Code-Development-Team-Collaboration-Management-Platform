@@ -4,7 +4,7 @@ from rest_framework.views import APIView
 
 from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
-from apps.common.permissions import IsTeamMember
+from apps.common.permissions import MANAGER_ROLES, OWNER_ROLES, IsTeamMember
 from apps.teams.models import TeamMember
 from apps.teams.serializers import (
     MemberAddSerializer,
@@ -15,9 +15,6 @@ from apps.teams.serializers import (
     TeamUpdateSerializer,
 )
 from apps.teams.services import add_member, create_team, remove_member
-
-MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
-OWNER_ROLES = {TeamMember.ROLE_OWNER}
 
 
 class TeamListCreateView(APIView):
