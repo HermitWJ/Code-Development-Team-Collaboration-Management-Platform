@@ -4,6 +4,7 @@ import bleach
 from rest_framework import serializers
 
 from apps.common.exceptions import ApiError
+from apps.common.validators import BRANCH_PATTERN, is_safe_clone_source
 from apps.stories.commit_title import STORY_TYPES, STORY_TYPE_VALUES, build_commit_title
 from apps.stories.models import BranchCommit, Project, Story, StoryTransition
 from apps.stories.state_machine import available_actions
@@ -14,7 +15,6 @@ PRIORITY_VALUES = [value for value, _ in Story.PRIORITY_CHOICES]
 STORY_TYPE_LABELS = dict(STORY_TYPES)
 STATUS_LABELS = dict(Story.STATUS_CHOICES)
 PROJECT_SLUG_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$")
-BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9._/\-]+$")
 
 # 富文本白名单：脚本标签、on* 事件属性、javascript: 链接一律由 bleach 剔除
 RICH_TAGS = [
@@ -68,6 +68,16 @@ def sanitize_rich_text(value):
     )
 
 
+def _validate_clone_url(value):
+    """clone_url 会直接进 git clone：挡掉 ext:: 与以 `-` 开头的写法。"""
+    text = (value or "").strip()
+    if text and not is_safe_clone_source(text):
+        raise serializers.ValidationError(
+            "克隆地址需为 http(s)://、ssh://、git@ 或本机绝对路径"
+        )
+    return text
+
+
 class ProjectSerializer(serializers.ModelSerializer):
     story_count = serializers.SerializerMethodField()
     commit_count = serializers.SerializerMethodField()
@@ -80,6 +90,20 @@ class ProjectSerializer(serializers.ModelSerializer):
             "description", "story_count", "commit_count",
             "created_at", "updated_at",
         ]
+
+    def to_representation(self, instance):
+        """敏感字段按角色裁剪：普通成员只看仓库地址，看不到凭据与服务器路径。
+
+        - clone_url 可能内嵌只读 Deploy Key / 访问令牌；
+        - local_repo_path 是服务器本地绝对路径；
+        - webhook_token 是 webhook 入口的定位凭据。
+        三者只有能改项目配置的管理者才需要，读接口一律不下发。
+        """
+        data = super().to_representation(instance)
+        if not self.context.get("can_manage", False):
+            for field in ("clone_url", "local_repo_path", "webhook_token"):
+                data.pop(field, None)
+        return data
 
     def get_story_count(self, obj):
         return Story.objects.filter(project=obj, is_deleted=False).count()
@@ -114,6 +138,9 @@ class ProjectCreateSerializer(serializers.Serializer):
     def validate_repo_url(self, value):
         return validate_repo_url(value)
 
+    def validate_clone_url(self, value):
+        return _validate_clone_url(value)
+
     def validate_main_branch(self, value):
         branch = (value or "main").strip()
         if not BRANCH_PATTERN.fullmatch(branch):
@@ -142,6 +169,9 @@ class ProjectUpdateSerializer(serializers.Serializer):
 
     def validate_repo_url(self, value):
         return validate_repo_url(value)
+
+    def validate_clone_url(self, value):
+        return _validate_clone_url(value)
 
     def validate_main_branch(self, value):
         branch = (value or "main").strip()

@@ -4,22 +4,24 @@ from django.db.models import Q
 from rest_framework.authtoken.models import Token
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from apps.common.exceptions import ApiError
+from apps.teams.serializers import user_brief
 
 
 def user_payload(user):
-    return {
-        "id": user.id,
-        "username": user.username,
-        "display_name": user.get_full_name() or user.username,
-    }
+    """登录/取当前用户统一复用 teams 里的用户摘要，避免两套字段口径。"""
+    return user_brief(user)
 
 
 class LoginView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
+    # 撞库防线：按来源 IP 限流（限额见 settings.REST_FRAMEWORK.DEFAULT_THROTTLE_RATES）
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
 
     def post(self, request):
         username = (request.data.get("username") or "").strip()

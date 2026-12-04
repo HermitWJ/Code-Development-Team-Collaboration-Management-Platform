@@ -52,24 +52,3 @@ def notify(
             sent_at=timezone.now(),
         )
     return notification
-
-
-def notify_many(users, event_type, title, body="", url="", priority=None, dedupe_key=None):
-    """一次事件通知多个人；去重键按人加后缀，避免互相顶掉。"""
-    results = []
-    for user in users:
-        if user is None:
-            continue
-        key = f"{dedupe_key}:{user.pk}" if dedupe_key else None
-        results.append(
-            notify(
-                user,
-                event_type,
-                title,
-                body=body,
-                url=url,
-                priority=priority,
-                dedupe_key=key,
-            )
-        )
-    return results

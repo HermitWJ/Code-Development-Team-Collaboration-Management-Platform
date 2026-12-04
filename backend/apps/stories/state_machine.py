@@ -5,16 +5,8 @@
 - 「验收通过 / 验收打回」只由团队负责人（owner）执行，管理员与验收负责人不再有发布权。
 """
 
-from apps.teams.models import TeamMember
+from apps.common.permissions import MANAGER_ROLES, REVIEWER_ROLES
 
-MANAGER_ROLES = {TeamMember.ROLE_OWNER, TeamMember.ROLE_ADMIN}
-# 验收环节只认团队负责人、管理员与验收负责人：
-# 评审与发布都必须是这三类角色，普通成员不能放行。
-REVIEWER_ROLES = {
-    TeamMember.ROLE_OWNER,
-    TeamMember.ROLE_ADMIN,
-    TeamMember.ROLE_ACCEPTOR,
-}
 TERMINAL_STATUSES = {"released", "cancelled"}
 MAIN_STATUSES = [
     "planning", "developing", "pending_test", "pending_accept",

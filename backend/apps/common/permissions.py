@@ -2,6 +2,18 @@ from rest_framework.permissions import BasePermission
 
 from apps.common.exceptions import ApiError
 
+# 角色口径的唯一来源：这些集合原来在 code / stories / teams / agents 里
+# 各写一份，改权限口径时极易漏改其中一处，统一收在这里。
+ROLE_OWNER = "owner"
+ROLE_ADMIN = "admin"
+ROLE_ACCEPTOR = "acceptor"
+ROLE_MEMBER = "member"
+OWNER_ROLES = {ROLE_OWNER}
+# 能改团队配置、项目配置、删需求单：负责人 + 管理员
+MANAGER_ROLES = {ROLE_OWNER, ROLE_ADMIN}
+# 能下评审结论、验收发布、管理智能体：负责人 + 管理员 + 验收负责人
+REVIEWER_ROLES = {ROLE_OWNER, ROLE_ADMIN, ROLE_ACCEPTOR}
+
 
 def get_membership(user, team_id):
     """服务端权威判定：角色只从成员表反查，绝不读请求体里的角色声明。"""

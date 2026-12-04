@@ -17,6 +17,7 @@ from pathlib import Path
 from django.conf import settings
 
 from apps.common.exceptions import ApiError
+from apps.common.validators import BRANCH_PATTERN, is_safe_clone_source
 
 GIT_TIMEOUT = 60
 CLONE_TIMEOUT = 600
@@ -27,10 +28,11 @@ READ_FETCH_INTERVAL = 60
 _FETCH_LOCK = threading.Lock()
 _FETCHING = set()
 _LAST_FETCH = {}
-BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9._/\-]+$")
-SHORTSTAT_FILES = re.compile(r"(\d+)\s+files? changed")
-SHORTSTAT_INSERT = re.compile(r"(\d+)\s+insertions?\(")
-SHORTSTAT_DELETE = re.compile(r"(\d+)\s+deletions?\(")
+SHORTSTAT_PATTERN = re.compile(
+    r"(\d+) files? changed"
+    r"(?:, (\d+) insertions?\(\+\))?"
+    r"(?:, (\d+) deletions?\(-\))?"
+)
 MAX_FILE_PATCH_BYTES = 60 * 1024
 
 
@@ -81,11 +83,23 @@ def clone_url_of(project):
     return (project.clone_url or project.repo_url or "").strip()
 
 
+def safe_remote_url(url):
+    """执行 git 前的地址兜底校验。
+
+    序列化层已经拦过一次，这里再兜一层：数据库里可能存着早期写入、
+    或绕过接口直接改库的值，不能让 `ext::` 之类的地址进到 git 参数里。
+    """
+    text = (url or "").strip()
+    if not text:
+        raise ApiError(400, "REPO_URL_MISSING", "项目未配置仓库地址")
+    if not is_safe_clone_source(text):
+        raise ApiError(400, "INVALID_REPO_URL", "仓库地址不合法")
+    return text
+
+
 def ensure_mirror(project):
     """保证本地有一份镜像仓库；没有就克隆，已有就更新。"""
-    url = clone_url_of(project)
-    if not url:
-        raise ApiError(400, "REPO_URL_MISSING", "项目未配置仓库地址")
+    url = safe_remote_url(clone_url_of(project))
     git = git_binary()
     path = mirror_path(project)
     if (path / "HEAD").exists():
@@ -116,6 +130,7 @@ def ensure_mirror(project):
 
 def remote_branches(url):
     """列出远端分支：创建项目时用来验证仓库地址是否可用。"""
+    url = safe_remote_url(url)
     git = git_binary()
     result = _run([git, "ls-remote", "--heads", url], timeout=GIT_TIMEOUT)
     if result.returncode != 0:
@@ -218,15 +233,11 @@ def commit_stat(repo, sha):
     stat = {"additions": 0, "deletions": 0, "files_changed": 0}
     if result.returncode != 0:
         return stat
-    match = SHORTSTAT_FILES.search(result.stdout)
+    match = SHORTSTAT_PATTERN.search(result.stdout)
     if match:
         stat["files_changed"] = int(match.group(1))
-    match = SHORTSTAT_INSERT.search(result.stdout)
-    if match:
-        stat["additions"] = int(match.group(1))
-    match = SHORTSTAT_DELETE.search(result.stdout)
-    if match:
-        stat["deletions"] = int(match.group(1))
+        stat["additions"] = int(match.group(2) or 0)
+        stat["deletions"] = int(match.group(3) or 0)
     return stat
 
 
@@ -435,20 +446,6 @@ def commit_exists(repo, sha):
     if not sha or not re.fullmatch(r"[0-9a-fA-F]{7,64}", sha):
         return False
     return bool(rev_parse(repo, sha))
-
-
-def count_commits(repo, spec):
-    """某个范围（如 base..branch）的提交条数。"""
-    git = git_binary()
-    result = _run(
-        [git, "-C", str(repo), "rev-list", "--count", spec], timeout=GIT_TIMEOUT
-    )
-    if result.returncode != 0:
-        return 0
-    try:
-        return int(result.stdout.strip() or 0)
-    except ValueError:
-        return 0
 
 
 def list_shas(repo, spec):
