@@ -3,6 +3,7 @@ from django.conf.urls.static import static
 from django.urls import include, path
 
 from apps.accounts.views import UserSearchView
+from apps.agents.views import McpEndpointView
 from apps.code.views import GitWebhookView
 from apps.stories.views import (
     BranchSyncView,
@@ -50,6 +51,12 @@ urlpatterns = [
     path("api/v1/teams/<int:team_id>/code/", include("apps.code.urls")),
     # Agent 接入：团队自助配置模型凭据（密钥加密落库，接口只回显掩码）
     path("api/v1/teams/<int:team_id>/agents/", include("apps.agents.urls")),
+    # MCP 能力入口：外部智能体平台用运行时会话令牌调用只读工具
+    path(
+        "api/v1/mcp/",
+        McpEndpointView.as_view(),
+        name="agent-mcp",
+    ),
     # 公开入口：GitHub / GitLab push 事件（无登录态，靠 token + 签名鉴权）
     path(
         "api/v1/webhooks/git/<str:token>/",

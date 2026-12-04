@@ -110,6 +110,29 @@ class Agent(models.Model):
     visibility = models.CharField(
         max_length=16, choices=VISIBILITY_CHOICES, default=VISIBILITY_TEAM
     )
+    # 执行位置：内嵌（本系统通用循环）/ 外部智能体平台
+    RUNTIME_EMBEDDED = "embedded"
+    RUNTIME_REMOTE = "remote"
+    RUNTIME_CHOICES = [
+        (RUNTIME_EMBEDDED, "内嵌运行"),
+        (RUNTIME_REMOTE, "外部智能体平台"),
+    ]
+    runtime = models.CharField(
+        max_length=16, choices=RUNTIME_CHOICES, default=RUNTIME_EMBEDDED
+    )
+    # 外部平台地址与令牌：令牌加密存储，接口只回显掩码
+    platform_endpoint = models.CharField(max_length=255, blank=True, default="")
+    platform_token_cipher = models.TextField(blank=True, default="")
+    # 草稿规格：智能体的指令、工具授权、输出契约、限额都在这里
+    spec = models.JSONField(default=dict, blank=True)
+    # 当前生效版本：发布后运行一律以该版本为准
+    active_version = models.ForeignKey(
+        "agents.AgentVersion",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
     # 是否可授权给其他成员使用
     authorizable = models.BooleanField(default=True)
     star_count = models.PositiveIntegerField(default=0)
@@ -165,6 +188,23 @@ class Agent(models.Model):
         return crypto.decrypt(self.api_key_cipher)
 
     @property
+    def has_platform_token(self):
+        return bool(self.platform_token_cipher)
+
+    def set_platform_token(self, plain):
+        """外部平台令牌：空串表示不改动，None 表示清空。"""
+        if plain is None:
+            self.platform_token_cipher = ""
+            return
+        text = str(plain).strip()
+        if not text:
+            return
+        self.platform_token_cipher = crypto.encrypt(text)
+
+    def get_platform_token(self):
+        return crypto.decrypt(self.platform_token_cipher)
+
+    @property
     def resolved_base_url(self):
         return (self.base_url or self.DEFAULT_BASE_URLS.get(self.provider, "")).rstrip(
             "/"
@@ -203,3 +243,174 @@ class AgentStar(models.Model):
 
     def __str__(self):
         return f"{self.agent_id}:{self.user_id}"
+
+
+class AgentVersion(models.Model):
+    """发布快照：规格一旦发布就不可变，运行侧按版本钉住。
+
+    - 同一智能体的版本号只增不减；
+    - checksum 相同不重复建版本，避免「点两次发布就多一版」；
+    - 历史版本不随草稿修改而变，度量可以按版本对比。
+    """
+
+    agent = models.ForeignKey(
+        Agent, on_delete=models.CASCADE, related_name="versions"
+    )
+    # version 是内部单调序号，用于排序；对外展示用 major.minor
+    version = models.PositiveIntegerField(default=1)
+    major = models.PositiveIntegerField(default=1)
+    minor = models.PositiveIntegerField(default=0)
+    spec = models.JSONField(default=dict, blank=True)
+    checksum = models.CharField(max_length=64, blank=True, default="")
+    note = models.CharField(max_length=200, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="agent_versions",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "agent_version"
+        ordering = ["-version"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["agent", "version"], name="uk_agent_version"
+            ),
+            models.UniqueConstraint(
+                fields=["agent", "major", "minor"],
+                name="uk_agent_version_label",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["agent", "version"], name="idx_agent_version_agent"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.agent_id}:v{self.major}.{self.minor}"
+
+    @property
+    def label(self):
+        return f"{self.major}.{self.minor}"
+
+
+class AgentInvocation(models.Model):
+    """一次智能体调用：跨场景的度量与审计主表。
+
+    与 AIReviewRun 的区别：AIReviewRun 是「评审业务对象」，本表是
+    「智能体运行时账本」。两者通过 review_run 关联，同一轮评审既能看
+    业务结论，也能看 token、耗时、工具调用与成本。
+    """
+
+    STATUS_RUNNING = "running"
+    STATUS_DONE = "done"
+    STATUS_FAILED = "failed"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_CHOICES = [
+        (STATUS_RUNNING, "执行中"),
+        (STATUS_DONE, "已完成"),
+        (STATUS_FAILED, "失败"),
+        (STATUS_CANCELLED, "已取消"),
+    ]
+
+    agent = models.ForeignKey(
+        Agent,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="invocations",
+    )
+    version = models.ForeignKey(
+        AgentVersion,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="invocations",
+    )
+    team = models.ForeignKey(
+        "teams.Team", on_delete=models.CASCADE, related_name="agent_invocations"
+    )
+    scene = models.CharField(max_length=32, blank=True, default="")
+    mode = models.CharField(max_length=16, blank=True, default="")
+    status = models.CharField(
+        max_length=16, choices=STATUS_CHOICES, default=STATUS_RUNNING
+    )
+    verdict = models.CharField(max_length=32, blank=True, default="")
+    change_set = models.ForeignKey(
+        "code.ChangeSet",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="agent_invocations",
+    )
+    review_run = models.ForeignKey(
+        "ai_review.AIReviewRun",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="invocations",
+    )
+    tokens_in = models.PositiveIntegerField(default=0)
+    tokens_out = models.PositiveIntegerField(default=0)
+    tokens_total = models.PositiveIntegerField(default=0)
+    steps = models.PositiveSmallIntegerField(default=0)
+    tool_calls = models.PositiveSmallIntegerField(default=0)
+    duration_ms = models.PositiveIntegerField(default=0)
+    cost_estimate = models.FloatField(default=0)
+    error = models.CharField(max_length=500, blank=True, default="")
+    input_summary = models.CharField(max_length=300, blank=True, default="")
+    trace = models.JSONField(default=list, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "agent_invocation"
+        ordering = ["-id"]
+        indexes = [
+            models.Index(
+                fields=["agent", "created_at"], name="idx_invocation_agent"
+            ),
+            models.Index(
+                fields=["team", "scene", "created_at"],
+                name="idx_invocation_team_scene",
+            ),
+            models.Index(fields=["status"], name="idx_invocation_status"),
+        ]
+
+    def __str__(self):
+        return f"{self.agent_id or 0}:{self.status}:{self.id}"
+
+
+class ToolCallLog(models.Model):
+    """工具调用流水：先内存聚合，调用结束后批量落库，避免评审中途写库。"""
+
+    invocation = models.ForeignKey(
+        AgentInvocation,
+        on_delete=models.CASCADE,
+        related_name="tool_logs",
+    )
+    tool = models.CharField(max_length=64)
+    ok = models.BooleanField(default=True)
+    denied = models.BooleanField(default=False)
+    latency_ms = models.PositiveIntegerField(default=0)
+    result_bytes = models.PositiveIntegerField(default=0)
+    args_digest = models.CharField(max_length=64, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "agent_tool_call"
+        ordering = ["-id"]
+        indexes = [
+            models.Index(
+                fields=["invocation", "tool"], name="idx_tool_call_invocation"
+            ),
+            models.Index(fields=["tool"], name="idx_tool_call_tool"),
+        ]
+
+    def __str__(self):
+        return f"{self.invocation_id}:{self.tool}"

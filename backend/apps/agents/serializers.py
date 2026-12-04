@@ -2,6 +2,7 @@ import re
 
 from rest_framework import serializers
 
+from apps.agents import spec as spec_mod
 from apps.agents.models import Agent
 
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{2,15}$")
@@ -13,6 +14,9 @@ class AgentSerializer(serializers.ModelSerializer):
     provider_label = serializers.CharField(
         source="get_provider_display", read_only=True
     )
+    runtime_label = serializers.CharField(
+        source="get_runtime_display", read_only=True
+    )
     status_label = serializers.CharField(
         source="get_status_display", read_only=True
     )
@@ -20,10 +24,15 @@ class AgentSerializer(serializers.ModelSerializer):
         source="get_visibility_display", read_only=True
     )
     has_key = serializers.BooleanField(read_only=True)
+    has_platform_token = serializers.BooleanField(read_only=True)
     env_key_available = serializers.SerializerMethodField()
     resolved_base_url = serializers.CharField(read_only=True)
     owner = serializers.SerializerMethodField()
     is_starred = serializers.SerializerMethodField()
+    spec = serializers.SerializerMethodField()
+    active_version = serializers.SerializerMethodField()
+    tools = serializers.SerializerMethodField()
+    has_unpublished_changes = serializers.SerializerMethodField()
 
     class Meta:
         model = Agent
@@ -49,6 +58,14 @@ class AgentSerializer(serializers.ModelSerializer):
             "params",
             "enabled",
             "is_default",
+            "runtime",
+            "runtime_label",
+            "platform_endpoint",
+            "has_platform_token",
+            "spec",
+            "tools",
+            "active_version",
+            "has_unpublished_changes",
             "status",
             "status_label",
             "published_at",
@@ -85,6 +102,39 @@ class AgentSerializer(serializers.ModelSerializer):
         from apps.ai_review import config
 
         return bool(config.api_key())
+
+    def get_spec(self, obj):
+        """编辑页读草稿规格；草稿为空时退回当前版本或旧列派生。"""
+        return spec_mod.editable_spec(obj)
+
+    def get_tools(self, obj):
+        return spec_mod.allowed_tools(self.get_spec(obj))
+
+    def get_has_unpublished_changes(self, obj):
+        """草稿与当前发布版本是否不同：页面据此决定能否发布新版本。
+
+        没有发布过、或草稿 checksum 与版本快照不一致，都算有未发布变更。
+        """
+        version = obj.active_version
+        if version is None:
+            return True
+        draft = spec_mod.editable_spec(obj)
+        return spec_mod.spec_checksum(draft) != version.checksum
+
+    def get_active_version(self, obj):
+        version = obj.active_version
+        if version is None:
+            return None
+        return {
+            "id": version.id,
+            "version": version.version,
+            "major": version.major,
+            "minor": version.minor,
+            "label": version.label,
+            "checksum": version.checksum,
+            "note": version.note,
+            "created_at": version.created_at,
+        }
 
 
 class AgentUpsertSerializer(serializers.Serializer):
@@ -125,6 +175,18 @@ class AgentUpsertSerializer(serializers.Serializer):
     note = serializers.CharField(
         max_length=200, required=False, allow_blank=True, default=""
     )
+    runtime = serializers.ChoiceField(
+        choices=[value for value, _ in Agent.RUNTIME_CHOICES],
+        required=False,
+        default=Agent.RUNTIME_EMBEDDED,
+    )
+    platform_endpoint = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, default=""
+    )
+    platform_token = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, trim_whitespace=True
+    )
+    spec = serializers.JSONField(required=False)
 
     def validate_name(self, value):
         if not value.strip():
@@ -178,6 +240,21 @@ class AgentUpsertSerializer(serializers.Serializer):
                 raise serializers.ValidationError("max_steps 必须是整数")
         return clean
 
+    def validate_spec(self, value):
+        if value in (None, ""):
+            return {}
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("spec 必须是对象")
+        return value
+
+    def validate_platform_endpoint(self, value):
+        text = (value or "").strip()
+        if text and not text.startswith(("http://", "https://")):
+            raise serializers.ValidationError(
+                "外部平台地址必须以 http:// 或 https:// 开头"
+            )
+        return text.rstrip("/")
+
     def validate(self, attrs):
         # partial 更新时用实例现值兜底：只改备注不应该被"模型名必填"挡住
         provider = attrs.get("provider") or getattr(
@@ -186,9 +263,22 @@ class AgentUpsertSerializer(serializers.Serializer):
         model = attrs.get("model")
         if model is None and self.instance is not None:
             model = getattr(self.instance, "model", "")
+        spec = attrs.get("spec")
+        if model is None and isinstance(spec, dict):
+            model = (spec.get("model") or {}).get("model")
         if provider and provider != Agent.PROVIDER_FIXTURE and not model:
             raise serializers.ValidationError(
                 {"model": "非本地桩的智能体必须填写模型名"}
+            )
+        runtime = attrs.get("runtime") or getattr(
+            self.instance, "runtime", Agent.RUNTIME_EMBEDDED
+        )
+        endpoint = attrs.get("platform_endpoint")
+        if endpoint is None and self.instance is not None:
+            endpoint = self.instance.platform_endpoint
+        if runtime == Agent.RUNTIME_REMOTE and not endpoint:
+            raise serializers.ValidationError(
+                {"platform_endpoint": "选择外部平台运行时必须填写平台地址"}
             )
         return attrs
 
