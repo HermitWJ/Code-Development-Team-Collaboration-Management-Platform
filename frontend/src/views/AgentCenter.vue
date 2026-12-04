@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { agentApi } from '../api/agent'
 import { useTeamStore } from '../stores/team'
 import { useToastStore } from '../stores/toast'
+import { restoreShatter, shatter } from '../utils/shatter'
 
 const route = useRoute()
 const router = useRouter()
@@ -109,14 +110,17 @@ async function archive(row) {
   }
 }
 
-async function removeAgent(row) {
+async function removeAgent(row, event) {
   if (!window.confirm(`确定删除「${row.name}」吗？不可恢复。`)) return
+  const el = event?.currentTarget?.closest('.agent-card') || null
   busyId.value = row.id
+  await shatter(el)
   try {
     await agentApi.remove(teamId.value, row.id)
     toast.notify('已删除', { tone: 'success' })
     await loadAgents()
   } catch (err) {
+    restoreShatter(el)
     toast.notify(err.message, { tone: 'error' })
   } finally {
     busyId.value = null
@@ -140,7 +144,8 @@ onMounted(async () => {
         <nav class="u-label page__crumb">协作平台 / 智能能力 / 智能体平台</nav>
         <h1 class="display">智能体</h1>
         <p class="u-muted page__lead">
-          每个智能体都有独立的名字、Prompt 与模型；发布后即可在对应场景（如代码评审）接入使用。
+          每个智能体独立配置指令、工具授权、运行限额与模型，发布后生成不可变版本；
+          调用量、成功率、Token、工具使用与人工采纳率都可度量。
         </p>
       </div>
       <div class="page__head-right">
@@ -185,7 +190,8 @@ onMounted(async () => {
               <span v-if="row.is_default" class="chip chip--accent">默认</span>
             </div>
             <div class="u-label u-mono">
-              {{ row.slug }} · v0.1 · {{ row.kind_label }} · {{ row.owner?.display_name || '—' }}
+              {{ row.slug }} · v{{ row.active_version?.label || '0.0' }} ·
+              {{ row.kind_label }} · {{ row.owner?.display_name || '—' }}
             </div>
           </div>
         </div>
@@ -199,7 +205,8 @@ onMounted(async () => {
         </div>
 
         <div class="agent-card__meta u-label u-mono">
-          {{ row.provider_label }} · {{ row.model || '未选模型' }} ·
+          {{ row.runtime_label }} · {{ row.provider_label }} ·
+          {{ row.model || '未选模型' }} · 工具 {{ row.tools?.length || 0 }} ·
           ★ {{ row.star_count }} · 使用 {{ row.use_count }}
         </div>
 
@@ -239,7 +246,7 @@ onMounted(async () => {
             v-if="canManage"
             class="btn btn--quiet btn--sm btn--danger"
             :disabled="busyId === row.id"
-            @click="removeAgent(row)"
+            @click="removeAgent(row, $event)"
           >
             删除
           </button>
@@ -273,7 +280,7 @@ onMounted(async () => {
 }
 .page__crumb { margin-bottom: var(--space-4); }
 .page__lead { margin-top: var(--space-2); max-width: 760px; }
-.page__rule { height: 2px; background: var(--line-base); margin-bottom: var(--space-6); }
+.page__rule { height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%); margin-bottom: var(--space-6); }
 
 .tabs {
   display: flex;
@@ -307,8 +314,18 @@ onMounted(async () => {
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-4);
-  border: 1px solid var(--line-base);
-  background: var(--surface);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
+  transition: transform var(--t-hover) var(--ease-spring),
+    border-color var(--t-hover) var(--ease-standard),
+    box-shadow var(--t-hover) var(--ease-standard);
+}
+.agent-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--line-lit);
+  box-shadow: var(--shadow-2);
 }
 .agent-card__head { display: flex; align-items: flex-start; gap: var(--space-3); }
 .agent-card__mark {
@@ -317,7 +334,10 @@ onMounted(async () => {
   flex: 0 0 34px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--line-base);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
   font-weight: 600;
 }
 .agent-card__title { min-width: 0; }
