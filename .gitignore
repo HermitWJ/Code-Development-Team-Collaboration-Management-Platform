@@ -1,0 +1,44 @@
+# ---------------------------------------------------------------------------
+# 仓库级忽略规则：保证任何一次新克隆都不会把本地依赖、密钥、运行时数据提交上来。
+# 个人文档 / 本地验证脚本等「只有本机需要」的内容仍放在 .git/info/exclude，
+# 两者分工：这里管「所有人都会产生」的产物，exclude 管「本机私有」的材料。
+# ---------------------------------------------------------------------------
+
+# 依赖与构建产物
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 运行时数据与本地缓存
+backend/db.sqlite3
+backend/*.sqlite3*
+backend/staticfiles/
+backend/media/
+backend/.git-mirrors/
+
+# 本地私有配置（仓库只保留 *.example / *.example.* 模板）
+.env
+*.env
+!*.env.example
+*.local.*
+!*.local.example.*
+
+# IDE 与系统文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# 日志与临时文件
+*.log
+*.tmp
+*.bak
+*.orig
+*.rej
