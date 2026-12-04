@@ -117,7 +117,7 @@ async function submit() {
 <style scoped>
 .team-modal { width: min(520px, 100%); }
 .modal__lead { margin-bottom: var(--space-6); }
-.field { margin-bottom: var(--space-5); }
+.field { margin-bottom: var(--space-6); }
 .field__label { display: block; font-size: var(--fs-label); color: var(--ink-2); margin-bottom: var(--space-2); }
 .field__label em { color: var(--signal-error); font-style: normal; }
 .field__hint { margin-top: var(--space-2); font-size: var(--fs-label); color: var(--ink-3); }

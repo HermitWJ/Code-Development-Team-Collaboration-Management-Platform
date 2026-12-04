@@ -1,3 +1,7 @@
+/* 深空协作台 · 全局基础层 v3.0
+   承担三件事：极光环境底、排版基线、跨页面通用工具类。
+   页面结构的尺寸与间距仍由各页面 scoped 样式负责，这里不抢结构。 */
+
 *,
 *::before,
 *::after {
@@ -10,15 +14,170 @@ body,
   height: 100%;
 }
 
+html {
+  background: var(--bg-paper);
+}
+
 body {
+  position: relative;
   margin: 0;
   background: var(--bg-paper);
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
+  letter-spacing: 0.002em;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+  overflow-x: hidden;
+}
+
+/* 极光环境底：三团低饱和色光在深空里缓慢漂移 */
+body::before {
+  content: "";
+  position: fixed;
+  inset: -25%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      40% 44% at 16% 8%,
+      rgba(70, 211, 174, 0.22) 0%,
+      rgba(70, 211, 174, 0) 68%
+    ),
+    radial-gradient(
+      36% 42% at 84% 4%,
+      rgba(91, 157, 249, 0.24) 0%,
+      rgba(91, 157, 249, 0) 70%
+    ),
+    radial-gradient(
+      44% 46% at 62% 96%,
+      rgba(155, 140, 255, 0.18) 0%,
+      rgba(155, 140, 255, 0) 72%
+    );
+  filter: blur(18px);
+  animation: aurora-drift 28s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+/* 细颗粒：压住渐变的塑料感，让暗部有胶片颗粒 */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.045;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+#app {
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
+}
+
+:root[data-theme="light"] body::before {
+  background:
+    radial-gradient(
+      42% 46% at 14% 6%,
+      rgba(11, 128, 104, 0.075) 0%,
+      rgba(11, 128, 104, 0) 66%
+    ),
+    radial-gradient(
+      38% 44% at 86% 2%,
+      rgba(31, 95, 196, 0.07) 0%,
+      rgba(31, 95, 196, 0) 68%
+    ),
+    radial-gradient(
+      46% 48% at 64% 98%,
+      rgba(101, 83, 200, 0.06) 0%,
+      rgba(101, 83, 200, 0) 70%
+    );
+  filter: blur(30px);
+}
+
+:root[data-theme="light"] body::after {
+  opacity: 0.02;
+  mix-blend-mode: multiply;
+}
+
+@keyframes aurora-drift {
+  0% {
+    transform: translate3d(-1.5%, -1%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(1.5%, 2%, 0) scale(1.04);
+  }
+  100% {
+    transform: translate3d(-1%, 1.5%, 0) scale(1.02);
+  }
+}
+
+@keyframes float-soft {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(70, 211, 174, 0.35);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(70, 211, 174, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(70, 211, 174, 0);
+  }
+}
+
+@keyframes sheen-sweep {
+  from {
+    transform: translateX(-120%) skewX(-14deg);
+  }
+  to {
+    transform: translateX(220%) skewX(-14deg);
+  }
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes bar-grow {
+  from {
+    transform: scaleY(0.25);
+    opacity: 0;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
 }
 
 h1,
@@ -27,6 +186,13 @@ h3,
 p,
 figure {
   margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 600;
+  letter-spacing: -0.012em;
 }
 
 button,
@@ -49,14 +215,15 @@ a {
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+  border-radius: var(--radius-xs);
 }
 
 ::selection {
-  background: var(--accent);
+  background: color-mix(in srgb, var(--accent) 78%, transparent);
   color: var(--accent-ink);
 }
 
-/* 等宽数字：西文字体排前面，tabular-nums 才生效 */
+/* ---------- 工具类 ---------- */
 .u-mono {
   font-family: var(--font-mono);
   font-size: var(--fs-mono);
@@ -86,13 +253,40 @@ a {
   text-align: right;
 }
 
-/* 无衬线大标题，不用艺术字 */
+.u-grad-text {
+  background-image: var(--accent-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+
+.u-glass {
+  background: var(--surface-glass);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+}
+
+/* ---------- 标题：极光渐变字，无网络字体依赖 ---------- */
 .display {
   font-family: var(--font-display);
   font-size: var(--fs-display);
   line-height: var(--lh-display);
-  font-weight: 600;
-  letter-spacing: -0.02em;
+  font-weight: 650;
+  letter-spacing: -0.026em;
+  color: var(--ink);
+}
+
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .display {
+    background-image: var(--accent-grad);
+    background-size: 160% 100%;
+    background-position: 0% 50%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
 }
 
 .heading-1 {
@@ -109,22 +303,44 @@ a {
   letter-spacing: -0.01em;
 }
 
+/* ---------- 滚动条 ---------- */
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--line-base);
-  border: 3px solid var(--bg-paper);
+  background: color-mix(in srgb, var(--line-base) 88%, transparent);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--radius-pill);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ink-3) 70%, transparent);
+  background-clip: padding-box;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 
+/* ---------- 路由转场：淡入 + 轻抬 ---------- */
+.route-enter-active {
+  transition: opacity 260ms var(--ease-out), transform 320ms var(--ease-spring);
+}
+.route-leave-active {
+  transition: opacity 120ms var(--ease-in);
+}
+.route-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0);
+}
+.route-leave-to {
+  opacity: 0;
+}
+
 @media (max-width: 992px) {
   :root {
-    --margin: 24px;
-    --sidebar-w: 64px;
+    --margin: 20px;
+    --sidebar-w: 156px;
   }
 }
 
@@ -133,7 +349,31 @@ a {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+  .display {
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+    color: var(--ink);
+  }
+}
+
+/* ---------- 删除粉碎层（utils/shatter.js 注入，不在组件树内） ---------- */
+.shatter-stage {
+  position: fixed;
+  z-index: 95;
+  pointer-events: none;
+  will-change: transform;
+}
+.shatter-shard {
+  pointer-events: none;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+.is-shattered {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }

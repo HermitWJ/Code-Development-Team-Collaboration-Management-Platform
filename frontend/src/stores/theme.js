@@ -7,7 +7,7 @@ function apply(value) {
   document.documentElement.dataset.theme = value
   const meta = document.querySelector('meta[name="theme-color"]')
   if (meta) {
-    meta.setAttribute('content', value === 'light' ? '#F7F9FB' : '#0E1116')
+    meta.setAttribute('content', value === 'light' ? '#F4F7FC' : '#080C15')
   }
 }
 

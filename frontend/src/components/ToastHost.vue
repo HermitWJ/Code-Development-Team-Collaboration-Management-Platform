@@ -10,7 +10,7 @@ function runAction(item) {
 </script>
 
 <template>
-  <div class="toast-host" aria-live="polite">
+  <TransitionGroup tag="div" class="toast-host" name="toast" aria-live="polite">
     <div
       v-for="item in store.items"
       :key="item.id"
@@ -25,5 +25,5 @@ function runAction(item) {
         ×
       </button>
     </div>
-  </div>
+  </TransitionGroup>
 </template>

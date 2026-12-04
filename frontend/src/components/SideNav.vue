@@ -42,7 +42,13 @@ function isActive(item) {
     <!-- 平台品牌区：只显示平台名，禁止写当前页名称 -->
     <div class="side__brand">
       <div class="side__brand-row">
-        <span class="side__brand-mark"></span>
+        <span class="side__brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path
+              d="M12 1.6c.5 3.4 1.9 5.9 4.4 7.6 1.7 1.2 3.6 1.9 5.6 2.3-3.4.5-5.9 1.9-7.6 4.4-1.2 1.7-1.9 3.6-2.3 5.6-.5-3.4-1.9-5.9-4.4-7.6-1.7-1.2-3.6-1.9-5.6-2.3 3.4-.5 5.9-1.9 7.6-4.4C10.9 5.5 11.6 3.6 12 1.6Z"
+            />
+          </svg>
+        </span>
         <span class="side__brand-title">协作平台</span>
       </div>
       <div class="side__brand-sub">workspace / v0.1.0</div>
@@ -87,10 +93,35 @@ function isActive(item) {
   top: 0;
   height: 100vh;
   overflow-y: auto;
-  background: var(--bg-paper);
-  border-right: 1px solid var(--line-base);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-paper) 78%, transparent) 0%,
+    color-mix(in srgb, var(--bg-void) 88%, transparent) 100%
+  );
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  border-right: 1px solid var(--glass-border);
   display: flex;
   flex-direction: column;
+  z-index: 2;
+}
+.side::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: -1px;
+  width: 1px;
+  height: 220px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 45%, transparent),
+    transparent
+  );
+  pointer-events: none;
+}
+/* 浅色下用一道极淡的投影把侧栏与内容分开 */
+:root[data-theme="light"] .side {
+  box-shadow: 8px 0 24px -22px rgba(23, 42, 66, 0.55);
 }
 .side__brand {
   height: var(--topbar-h);
@@ -107,70 +138,86 @@ function isActive(item) {
   gap: var(--space-3);
 }
 .side__brand-mark {
-  position: relative;
-  width: 12px;
-  height: 12px;
-  border: 1px solid var(--accent);
-  border-radius: 1px;
-  flex: 0 0 12px;
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  filter: drop-shadow(0 0 8px rgba(70, 211, 174, 0.45));
 }
-.side__brand-mark::after {
-  content: '';
-  position: absolute;
-  inset: 3px;
-  background: var(--accent);
+.side__brand-mark svg {
+  width: 100%;
+  height: 100%;
+  fill: var(--accent);
+  stroke: var(--accent-blue);
+  stroke-width: 0.6;
 }
 .side__brand-title {
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 650;
   letter-spacing: 0.01em;
 }
 .side__brand-sub {
-  margin: 2px 0 0 24px;
+  margin: 3px 0 0 30px;
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 14px;
   color: var(--ink-3);
+  letter-spacing: 0.04em;
 }
 .side__group {
-  padding: var(--space-6) 0 var(--space-2);
+  padding: var(--space-4) var(--space-3) var(--space-2);
   border-bottom: 1px solid var(--line-hair);
 }
 .side__group-label {
-  padding: 0 var(--space-6) var(--space-3);
+  padding: 0 var(--space-3) var(--space-3);
   font-family: var(--font-mono);
   font-size: 11px;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.14em;
   color: var(--ink-3);
+  text-transform: uppercase;
 }
 .side__item {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  height: 36px;
-  padding: 0 var(--space-6);
+  height: 38px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
   font-size: var(--fs-body);
   color: var(--ink-2);
-  transition: background-color var(--t-fast) var(--ease-standard),
-    color var(--t-fast) var(--ease-standard);
+  transition: background-color var(--t-hover) var(--ease-standard),
+    color var(--t-hover) var(--ease-standard),
+    transform var(--t-hover) var(--ease-standard);
 }
 .side__mark {
   width: 2px;
   height: 14px;
+  border-radius: var(--radius-pill);
   background: transparent;
   flex: 0 0 2px;
+  transition: background-color var(--t-hover) var(--ease-standard),
+    box-shadow var(--t-hover) var(--ease-standard);
 }
 .side__item:not(.is-disabled):hover {
-  background: var(--bg-sunken);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
   color: var(--ink);
+  transform: translateX(2px);
+}
+.side__item:not(.is-disabled):active {
+  transform: scale(0.99);
 }
 .side__item.is-active {
+  background: var(--accent-grad-soft);
   color: var(--ink);
   font-weight: 600;
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .side__item.is-active .side__mark {
-  background: var(--accent);
+  background: var(--accent-grad);
+  box-shadow: 0 0 12px -2px var(--accent);
+  animation: bar-grow 260ms var(--ease-spring);
 }
 .side__item.is-disabled {
   color: var(--ink-3);
@@ -178,28 +225,34 @@ function isActive(item) {
 }
 .side__soon {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 10px;
   font-family: var(--font-mono);
+  letter-spacing: 0.06em;
   color: var(--ink-3);
+  padding: 0 5px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-pill);
 }
 .side__badge {
   margin-left: auto;
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 9px;
-  background: var(--signal-error);
-  color: #fff;
+  border-radius: var(--radius-pill);
+  background: var(--accent-grad);
+  color: var(--accent-ink);
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 18px;
-  font-weight: 600;
+  font-weight: 700;
   text-align: center;
+  box-shadow: 0 4px 12px -6px var(--accent);
 }
 .side__foot {
   margin-top: auto;
   padding: var(--space-6);
   font-size: 11px;
+  letter-spacing: 0.04em;
   color: var(--ink-3);
 }
 @media (max-width: 992px) {
@@ -209,18 +262,17 @@ function isActive(item) {
   .side__group-label {
     display: none;
   }
-  .side__brand-row {
-    justify-content: center;
+  .side__brand {
+    padding: 0 var(--space-4);
   }
-  .side__brand-title {
-    display: none;
+  .side__group {
+    padding: var(--space-4) var(--space-2);
   }
   .side__item {
-    justify-content: center;
-    padding: 0;
-  }
-  .side__item > span:not(.side__mark) {
-    display: none;
+    height: 34px;
+    padding: 0 var(--space-2);
+    gap: var(--space-2);
+    font-size: var(--fs-label);
   }
 }
 </style>

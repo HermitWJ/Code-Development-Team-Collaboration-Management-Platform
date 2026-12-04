@@ -3,6 +3,7 @@ import { onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import ImageLightbox from '../components/ImageLightbox.vue'
+import RouteProgress from '../components/RouteProgress.vue'
 import SideNav from '../components/SideNav.vue'
 import ToastHost from '../components/ToastHost.vue'
 import TopBar from '../components/TopBar.vue'
@@ -41,11 +42,16 @@ watch(
 
 <template>
   <div class="shell">
+    <RouteProgress />
     <SideNav />
     <div class="shell__body">
       <TopBar />
       <main class="shell__content">
-        <router-view />
+        <router-view v-slot="{ Component, route: currentRoute }">
+          <Transition name="route" mode="out-in">
+            <component :is="Component" :key="currentRoute.path" />
+          </Transition>
+        </router-view>
       </main>
     </div>
     <ToastHost />
@@ -65,7 +71,23 @@ watch(
   flex-direction: column;
 }
 .shell__content {
+  position: relative;
   flex: 1;
   min-width: 0;
+}
+/* 内容区顶部一道极淡的环境光，避免大片纯平底色 */
+.shell__content::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 320px;
+  pointer-events: none;
+  background: radial-gradient(
+    60% 100% at 50% 0%,
+    color-mix(in srgb, var(--accent-blue) 7%, transparent),
+    transparent 72%
+  );
 }
 </style>
