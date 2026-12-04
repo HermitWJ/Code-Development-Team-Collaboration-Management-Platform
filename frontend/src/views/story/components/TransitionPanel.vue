@@ -196,7 +196,9 @@ function submitRemark() {
 .trans__gate {
   margin-bottom: var(--space-4);
   padding: var(--space-4);
-  border: 1px solid var(--signal-error);
+  border: 1px solid color-mix(in srgb, var(--signal-error) 55%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--signal-error) 7%, transparent);
 }
 .trans__gate-items {
   list-style: none;

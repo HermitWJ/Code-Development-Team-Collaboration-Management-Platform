@@ -291,7 +291,13 @@ function retry() {
                   <template v-if="group.merged_count"> · 已合入 {{ group.merged_count }} 条</template>
                 </span>
               </div>
-              <span class="u-label">{{ group.status }}</span>
+              <span
+                class="sync-badge"
+                :data-tone="group.status === 'ok' ? 'ok' : 'warn'"
+              >
+                <span class="sync-badge__dot"></span>
+                {{ group.status === 'ok' ? '同步正常' : group.status }}
+              </span>
             </div>
 
             <div class="fork-row">
@@ -383,10 +389,12 @@ function retry() {
 .page__head-right { display: flex; align-items: center; gap: var(--space-3); }
 .page__project { font-weight: 600; }
 .page__count { font-size: var(--fs-h2); font-weight: 600; }
-.page__rule { height: 2px; background: var(--line-base); margin-bottom: var(--space-8); }
+.page__rule { height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%); margin-bottom: var(--space-8); }
 .card {
-  border: 1px solid var(--line-base);
-  background: var(--bg-surface);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
   padding: var(--space-6);
 }
 .card__head {
@@ -432,6 +440,34 @@ function retry() {
 .tone-branch { background: var(--status-branch); }
 .unbound { margin-top: var(--space-4); font-size: var(--fs-label); }
 .branch-section { margin-top: var(--space-8); }
+.sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border: 1px solid var(--line-base);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-label);
+  line-height: 18px;
+  white-space: nowrap;
+}
+.sync-badge[data-tone="ok"] {
+  color: var(--status-released);
+  border-color: color-mix(in srgb, var(--status-released) 45%, transparent);
+  background: color-mix(in srgb, var(--status-released) 10%, transparent);
+}
+.sync-badge[data-tone="warn"] {
+  color: var(--status-pending-accept);
+  border-color: color-mix(in srgb, var(--status-pending-accept) 45%, transparent);
+  background: color-mix(in srgb, var(--status-pending-accept) 10%, transparent);
+}
+.sync-badge__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px -1px currentColor;
+}
 .branch-section__head {
   display: flex;
   align-items: baseline;

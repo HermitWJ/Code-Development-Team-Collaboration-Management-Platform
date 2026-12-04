@@ -426,17 +426,27 @@ async function submitCreate() {
 .page__crumb { margin-bottom: var(--space-4); }
 .page__lead { margin-top: var(--space-2); }
 .page__head-right { display: flex; align-items: center; gap: var(--space-3); }
-.page__rule { height: 2px; background: var(--line-base); margin-bottom: var(--space-8); }
+.page__rule { height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%); margin-bottom: var(--space-8); }
 .kpis {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: var(--space-2);
+  grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));
+  gap: var(--space-3);
   margin-bottom: var(--space-6);
-  padding: var(--space-4) 0;
-  border-top: 1px solid var(--line-hair);
-  border-bottom: 1px solid var(--line-hair);
 }
-.kpis > div { display: flex; flex-direction: column; gap: var(--space-1); }
+.kpis > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
+  transition: border-color var(--t-hover) var(--ease-standard);
+}
+.kpis > div:hover {
+  border-color: var(--line-lit);
+}
 .workbench {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -444,8 +454,10 @@ async function submitCreate() {
   margin-bottom: var(--space-6);
 }
 .wb {
-  border: 1px solid var(--line-base);
-  background: var(--bg-surface);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
   padding: var(--space-4);
   display: flex;
   flex-direction: column;
@@ -504,8 +516,10 @@ async function submitCreate() {
   color: var(--ink-3);
 }
 .card {
-  border: 1px solid var(--line-base);
-  background: var(--bg-surface);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
   padding: var(--space-6);
 }
 .card__head {
@@ -551,7 +565,6 @@ async function submitCreate() {
   border-top: 1px solid var(--line-hair);
 }
 @media (max-width: 992px) {
-  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .page__head { flex-direction: column; align-items: flex-start; }
   .filters { flex-wrap: wrap; }
   .workbench { grid-template-columns: 1fr; }

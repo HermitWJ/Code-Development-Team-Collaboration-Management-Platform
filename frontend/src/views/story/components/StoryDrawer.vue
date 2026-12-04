@@ -17,6 +17,7 @@ import {
 } from '../../../config/constants'
 import { useReviewInboxStore } from '../../../stores/review'
 import { useStoryStore } from '../../../stores/story'
+import { restoreShatter, shatter } from '../../../utils/shatter'
 import { useTeamStore } from '../../../stores/team'
 import { useToastStore } from '../../../stores/toast'
 import CommitTitleBar from './CommitTitleBar.vue'
@@ -140,16 +141,19 @@ async function refreshDetail() {
   }
 }
 
-async function removeCurrent() {
+async function removeCurrent(event) {
   if (!detail.value) return
   const storyNo = detail.value.story_no
   if (!window.confirm(`确定删除 ${storyNo} 吗？删除后不可在列表中查看。`)) return
+  const el = event?.currentTarget?.closest('.drawer') || null
+  await shatter(el)
   try {
     await storyApi.remove(props.teamId, detail.value.id)
     story.closeDetail()
     emit('reload')
     toast.notify(`${storyNo} 已删除`)
   } catch (err) {
+    restoreShatter(el)
     toast.notify(err.message, { tone: 'error' })
   }
 }
@@ -222,7 +226,7 @@ function openReview(row) {
             <button
               v-if="detail && team.canManage"
               class="btn btn--quiet btn--sm btn--danger"
-              @click="removeCurrent"
+              @click="removeCurrent($event)"
             >
               删除
             </button>
@@ -533,7 +537,7 @@ function openReview(row) {
 
           <section class="section">
             <div class="section__head">
-              <span class="section__num">04</span>
+              <span class="section__num">{{ showReview ? '04' : '03' }}</span>
               <h2 class="section__title">分支与提交</h2>
               <span class="section__rule"></span>
               <button
@@ -608,7 +612,7 @@ function openReview(row) {
 
           <section class="section">
             <div class="section__head">
-              <span class="section__num">05</span>
+              <span class="section__num">{{ showReview ? '05' : '04' }}</span>
               <h2 class="section__title">流转记录</h2>
               <span class="section__rule"></span>
             </div>
@@ -661,11 +665,13 @@ function openReview(row) {
   gap: var(--space-3);
   margin-bottom: var(--space-6);
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--status-released);
+  border: 1px solid color-mix(in srgb, var(--status-released) 60%, transparent);
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--status-released) 10%, transparent);
   color: var(--status-released);
   font-size: var(--fs-body);
   font-weight: 600;
+  box-shadow: 0 0 32px -18px var(--status-released);
 }
 .released-banner__glyph {
   font-family: var(--font-mono);

@@ -8,6 +8,7 @@ import { useStoryStore } from '../../stores/story'
 import { useTeamStore } from '../../stores/team'
 import { useToastStore } from '../../stores/toast'
 import { copyText } from '../../utils/clipboard'
+import { restoreShatter, shatter } from '../../utils/shatter'
 import StoryCreateModal from './components/StoryCreateModal.vue'
 import StoryDrawer from './components/StoryDrawer.vue'
 import StoryFilter from './components/StoryFilter.vue'
@@ -101,16 +102,18 @@ function onCreated(created) {
   })
 }
 
-async function removeStory(row) {
+async function removeStory(row, el) {
   if (!window.confirm(`确定删除 ${row.story_no}「${row.title}」吗？\n删除后列表与详情都不再显示，历史流水保留。`)) {
     return
   }
+  await shatter(el)
   try {
     await storyApi.remove(teamId.value, row.id)
     if (story.selectedId === row.id) story.closeDetail()
     reload()
     toast.notify(`${row.story_no} 已删除`)
   } catch (err) {
+    restoreShatter(el)
     toast.notify(err.message, { tone: 'error' })
   }
 }
@@ -222,8 +225,8 @@ async function removeStory(row) {
   line-height: var(--lh-h2);
 }
 .page__rule {
-  height: 2px;
-  background: var(--line-base);
+  height: 1px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%);
   margin-bottom: var(--space-6);
 }
 .page__toolbar {
@@ -256,7 +259,10 @@ async function removeStory(row) {
   }
   .page__toolbar {
     flex-direction: column;
-    align-items: stretch;
+    align-items: flex-start;
+  }
+  .page__toolbar > .btn {
+    align-self: flex-start;
   }
 }
 </style>

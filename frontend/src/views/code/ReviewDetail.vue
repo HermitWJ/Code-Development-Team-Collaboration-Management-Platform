@@ -1103,6 +1103,7 @@ function openCommit(row) {
                 <span class="verdict" :data-verdict="review.verdict">
                   {{ review.verdict_label }}
                 </span>
+                <span v-if="review.is_self_review" class="review-log__self">自审</span>
                 <span class="u-mono">
                   {{ review.reviewer?.display_name }} · {{ review.head_short_sha || '—' }} ·
                   {{ formatTime(review.created_at) }}
@@ -1175,10 +1176,12 @@ function openCommit(row) {
 }
 .page__crumb { margin-bottom: var(--space-4); }
 .page__lead { margin-top: var(--space-2); }
-.page__rule { height: 2px; background: var(--line-base); margin-bottom: var(--space-8); }
+.page__rule { height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%); margin-bottom: var(--space-8); }
 .card {
-  border: 1px solid var(--line-base);
-  background: var(--bg-surface);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
   padding: var(--space-6);
   margin-bottom: var(--space-4);
 }
@@ -1216,7 +1219,7 @@ function openCommit(row) {
 .meta-grid__value { font-size: var(--fs-body); overflow-wrap: anywhere; }
 .link-btn { padding: 0; border: 0; background: transparent; color: var(--accent); }
 .link-btn:hover { text-decoration: underline; }
-.notice { padding: var(--space-3) var(--space-4); margin-bottom: var(--space-4); border: 1px solid var(--line-base); font-size: var(--fs-label); }
+.notice { padding: var(--space-3) var(--space-4); margin-bottom: var(--space-4); border: 1px solid var(--line-base); border-radius: var(--radius-sm); background: var(--bg-sunken); font-size: var(--fs-label); }
 .notice.warn { border-color: var(--status-pending-accept); color: var(--status-pending-accept); }
 .ball {
   display: flex;
@@ -1261,9 +1264,20 @@ function openCommit(row) {
   font-size: var(--fs-body);
   border-bottom: 2px solid transparent;
   margin-bottom: -2px;
+  transition: color var(--t-hover) var(--ease-standard),
+    border-color var(--t-hover) var(--ease-standard),
+    background-color var(--t-hover) var(--ease-standard);
 }
-.tab:hover { color: var(--ink); }
-.tab.is-active { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+.tab:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+.tab.is-active {
+  color: var(--ink);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+  box-shadow: 0 6px 16px -14px var(--accent);
+}
 .tab__n {
   padding: 0 5px;
   border: 1px solid var(--line-base);
@@ -1288,8 +1302,18 @@ function openCommit(row) {
   background: transparent;
   text-align: left;
   font-size: 12px;
+  transition: background-color var(--t-hover) var(--ease-standard),
+    box-shadow var(--t-hover) var(--ease-standard),
+    transform var(--t-hover) var(--ease-standard);
 }
-.file:hover, .file.is-active { background: var(--bg-sunken); }
+.file:hover {
+  background: var(--bg-sunken);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.file.is-active {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 .file.is-active .file__path { color: var(--accent); font-weight: 600; }
 .file__path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file__stat { display: flex; gap: var(--space-2); flex: 0 0 auto; font-size: 11px; }
@@ -1420,6 +1444,16 @@ function openCommit(row) {
 .review-log__item:last-child { border-bottom: 0; }
 .review-log__item .u-mono { display: block; margin-top: 2px; color: var(--ink-3); }
 .review-log__summary { margin-top: var(--space-1); color: var(--ink-2); line-height: 1.6; }
+.review-log__self {
+  display: inline-block;
+  margin-left: var(--space-2);
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--signal-warn, #d8a23c) 55%, transparent);
+  border-radius: var(--radius-pill, 999px);
+  color: var(--signal-warn, #d8a23c);
+  font-size: 10px;
+  line-height: 16px;
+}
 .verdict-form { padding-top: var(--space-2); }
 .blocker-box { margin-bottom: var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--signal-error); font-size: 11px; }
 .blocker-box__row { margin-top: 2px; color: var(--signal-error); overflow-wrap: anywhere; }

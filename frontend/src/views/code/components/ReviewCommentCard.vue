@@ -134,8 +134,11 @@ async function toggleResolved() {
 
 <style scoped>
 .rc {
-  border: 1px solid var(--line-base);
-  background: var(--bg-surface);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
   margin: var(--space-3) 0;
   font-family: var(--font-ui);
   line-height: normal;
@@ -171,6 +174,8 @@ async function toggleResolved() {
   margin-left: auto;
   padding: 1px 6px;
   border: 1px solid var(--line-base);
+  border-radius: var(--radius-pill);
+  padding: 1px 8px;
   font-family: var(--font-mono);
   font-size: 10px;
   white-space: nowrap;

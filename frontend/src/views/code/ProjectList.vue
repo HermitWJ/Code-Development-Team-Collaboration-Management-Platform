@@ -8,6 +8,7 @@ import { repoLinks } from '../../config/constants'
 import { useProjectStore } from '../../stores/project'
 import { useTeamStore } from '../../stores/team'
 import { useToastStore } from '../../stores/toast'
+import { restoreShatter, shatter } from '../../utils/shatter'
 
 const route = useRoute()
 const router = useRouter()
@@ -59,18 +60,21 @@ async function onSaved() {
   await project.loadProjects(teamId.value)
 }
 
-async function remove(row) {
+async function remove(row, event) {
   if (
     !window.confirm(
       `确定删除项目「${row.name}」吗？项目下的 commit 记录会一并删除，需求单会解除项目归属。`
     )
   ) return
+  const el = event?.currentTarget?.closest('.card') || null
+  await shatter(el)
   try {
     await codeApi.removeProject(teamId.value, row.id)
     await load()
     await project.loadProjects(teamId.value)
     toast.notify(`项目 ${row.slug} 已删除`)
   } catch (err) {
+    restoreShatter(el)
     toast.notify(err.message, { tone: 'error' })
   }
 }
@@ -174,7 +178,7 @@ function viewCommits(row) {
           <button class="btn btn--sm" @click="viewCommits(row)">查看提交</button>
           <template v-if="team.canManage">
             <button class="btn btn--sm" @click="startEdit(row)">编辑</button>
-            <button class="btn btn--sm btn--danger" @click="remove(row)">删除</button>
+            <button class="btn btn--sm btn--danger" @click="remove(row, $event)">删除</button>
           </template>
         </div>
       </section>
@@ -208,11 +212,13 @@ function viewCommits(row) {
 .page__lead { margin-top: var(--space-2); }
 .page__head-right { display: flex; align-items: center; gap: var(--space-3); }
 .page__count { font-size: var(--fs-h2); font-weight: 600; }
-.page__rule { height: 2px; background: var(--line-base); margin-bottom: var(--space-8); }
+.page__rule { height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%); margin-bottom: var(--space-8); }
 .projects { display: flex; flex-direction: column; gap: var(--space-4); }
 .card {
-  border: 1px solid var(--line-base);
-  background: var(--bg-surface);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
   padding: var(--space-6);
 }
 .card__head {
@@ -242,7 +248,7 @@ function viewCommits(row) {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin-top: var(--space-5);
+  margin-top: var(--space-6);
   padding-top: var(--space-4);
   border-top: 1px solid var(--line-hair);
 }

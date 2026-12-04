@@ -6,6 +6,7 @@ import TeamFormModal from '../components/TeamFormModal.vue'
 import { teamApi } from '../api/team'
 import { ASSIGNABLE_ROLES, ROLE_LABELS } from '../config/constants'
 import { useTeamStore } from '../stores/team'
+import { restoreShatter, shatter } from '../utils/shatter'
 import { useToastStore } from '../stores/toast'
 
 const route = useRoute()
@@ -76,7 +77,7 @@ async function switchTo(row) {
   router.push({ name: 'team-settings', params: { teamId: row.id } })
 }
 
-async function deleteTeam(row) {
+async function deleteTeam(row, event) {
   if (
     !window.confirm(
       `确定删除团队「${row.name}」(${row.slug}) 吗？\n团队内的需求单、成员与流转记录会一并删除，且不可恢复。`
@@ -84,6 +85,8 @@ async function deleteTeam(row) {
   ) {
     return
   }
+  const el = event?.currentTarget?.closest('.team-row, .danger-zone') || null
+  await shatter(el)
   try {
     await teamApi.remove(row.id)
     await team.loadTeams()
@@ -94,6 +97,7 @@ async function deleteTeam(row) {
     }
     toast.notify(`团队 ${row.slug} 已删除`)
   } catch (err) {
+    restoreShatter(el)
     toast.notify(err.message, { tone: 'error' })
   }
 }
@@ -143,14 +147,17 @@ async function changeRole(row, event) {
   }
 }
 
-async function removeMember(row) {
+async function removeMember(row, event) {
   if (!window.confirm(`确定从团队移除 ${row.user.display_name} 吗？`)) return
+  const el = event?.currentTarget?.closest('.member-row') || null
   busyId.value = row.user.id
+  await shatter(el)
   try {
     await teamApi.removeMember(teamId.value, row.user.id)
     await team.refreshMembers()
     toast.notify('成员已移除')
   } catch (err) {
+    restoreShatter(el)
     toast.notify(err.message, { tone: 'error' })
   } finally {
     busyId.value = null
@@ -204,7 +211,7 @@ async function removeMember(row) {
               <button
                 v-if="row.my_role === 'owner'"
                 class="btn btn--sm btn--danger"
-                @click="deleteTeam(row)"
+                @click="deleteTeam(row, $event)"
               >
                 删除
               </button>
@@ -278,7 +285,7 @@ async function removeMember(row) {
               <div class="field__label">删除当前团队</div>
               <div class="field__hint">会一并删除需求单、成员与流转记录，不可恢复。</div>
             </div>
-            <button class="btn btn--sm btn--danger" @click="deleteTeam(current)">
+            <button class="btn btn--sm btn--danger" @click="deleteTeam(current, $event)">
               删除团队
             </button>
           </div>
@@ -317,7 +324,7 @@ async function removeMember(row) {
               v-if="canManage && row.role !== 'owner'"
               class="btn btn--quiet btn--sm btn--danger"
               :disabled="busyId === row.user.id"
-              @click="removeMember(row)"
+              @click="removeMember(row, $event)"
             >
               移除
             </button>
@@ -411,8 +418,8 @@ async function removeMember(row) {
 }
 .page__team { font-weight: 600; }
 .page__rule {
-  height: 2px;
-  background: var(--line-base);
+  height: 1px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%);
   margin-bottom: var(--space-8);
 }
 .grid {
@@ -422,8 +429,10 @@ async function removeMember(row) {
   margin-bottom: var(--space-6);
 }
 .card {
-  border: 1px solid var(--line-base);
-  background: var(--bg-surface);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
   padding: var(--space-6);
 }
 .card__head {
@@ -502,7 +511,8 @@ async function removeMember(row) {
   gap: var(--space-4);
   margin-top: var(--space-8);
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--signal-error);
+  border: 1px solid color-mix(in srgb, var(--signal-error) 55%, transparent);
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--signal-error) 7%, transparent);
 }
 .members { margin-top: var(--space-6); }
@@ -519,6 +529,10 @@ async function removeMember(row) {
   min-height: 48px;
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--line-hair);
+  transition: background-color var(--t-hover) var(--ease-standard);
+}
+.member-row:hover {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 .member-row__name { font-weight: 600; }
 .member-role {
