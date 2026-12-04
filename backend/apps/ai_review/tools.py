@@ -9,6 +9,7 @@
 
 import json
 
+from apps.agents.catalog import tool_specs as _catalog_tool_specs
 from apps.ai_review import config
 from apps.ai_review.context import plain_text
 from apps.code import git_ops
@@ -27,92 +28,8 @@ DENY_MARKERS = (
 READ_MAX_LINES = 200
 SEARCH_MAX = 20
 
-TOOL_SPECS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_story_context",
-            "description": "读取本变更集关联需求单的标题、描述、验收标准与状态流转。",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_story_commits",
-            "description": "读取该需求单关联的全部 commit 标题、作者与规模。",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_changes",
-            "description": "列出本次变更涉及的文件与增删行数。",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_file",
-            "description": (
-                "读取仓库中某个文件的片段（默认 head 版本）。"
-                "用于查看 diff 之外的必要上下文，例如权限装饰器、调用方。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "仓库相对路径"},
-                    "start": {"type": "integer", "description": "起始行，从 1 开始"},
-                    "end": {"type": "integer", "description": "结束行（含）"},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_code",
-            "description": (
-                "在当前 head 的代码里按扩展正则搜索，返回文件、行号与命中行。"
-                "用于判断是否已有同类实现、是否已有团队归属校验写法。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "pattern": {"type": "string", "description": "扩展正则"},
-                    "glob": {
-                        "type": "string",
-                        "description": "可选路径过滤，如 backend/apps/**/*.py",
-                    },
-                },
-                "required": ["pattern"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_file_history",
-            "description": "读取某个文件最近的提交标题与作者，判断是否同一处反复返工。",
-            "parameters": {
-                "type": "object",
-                "properties": {"path": {"type": "string"}},
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_team_rules",
-            "description": "读取团队评审规则库（人工沉淀的必须项与禁止项）。",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-]
+# 兼容旧引用：工具目录已统一到 apps.agents.catalog，避免两处清单漂移
+TOOL_SPECS = _catalog_tool_specs()
 
 
 def _json(data):

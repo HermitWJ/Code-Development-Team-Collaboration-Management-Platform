@@ -90,6 +90,14 @@ class AIReviewRun(models.Model):
         blank=True,
         related_name="review_runs",
     )
+    # 钉住发布版本：事后可按版本对比效果，草稿改动不影响历史结论的解释
+    agent_version = models.ForeignKey(
+        "agents.AgentVersion",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="review_runs",
+    )
     model = models.CharField(max_length=64, blank=True, default="")
     prompt_version = models.CharField(max_length=16, blank=True, default="")
     rules_version = models.CharField(max_length=16, blank=True, default="")
