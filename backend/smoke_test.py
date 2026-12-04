@@ -385,6 +385,72 @@ def main():
     assert response.status_code == 201 and response.data["to_status"] == "released", response.data
     checks.append("评审角色限制 / 验收负责人可评审、验收并发布")
 
+    # 自审回避：团队里还有别的评审人时必须交给对方；唯一评审人允许自审
+    from apps.code.review_service import submit_review
+    from apps.common.exceptions import ApiError as ReviewApiError
+
+    try:
+        submit_review(
+            fourth_set,
+            zhangsan_user,
+            TeamMember.ROLE_OWNER,
+            CodeReview.VERDICT_APPROVE,
+            "",
+        )
+    except ReviewApiError as exc:
+        assert exc.code == "SELF_APPROVE_NOT_ALLOWED", exc.code
+    else:
+        raise AssertionError("有其他评审人时不应允许自审通过")
+
+    solo_team = Team.objects.create(
+        name="单人验收团队", slug="SOLO-SMOKE", owner=zhangsan_user
+    )
+    TeamMember.objects.create(
+        team=solo_team, user=zhangsan_user, role=TeamMember.ROLE_OWNER
+    )
+    solo_project = Project.objects.create(
+        team=solo_team,
+        name="单人项目",
+        slug="SOLO",
+        repo_url="",
+        clone_url="",
+    )
+    solo_story = Story.objects.create(
+        team=solo_team,
+        project=solo_project,
+        story_no="SOLO-1",
+        no_seq=1,
+        type="feat",
+        title="唯一评审人自审",
+        status="pending_accept",
+        priority="p2",
+        creator=zhangsan_user,
+        branch_name="feature/solo",
+    )
+    solo_set = ChangeSet.objects.create(
+        project=solo_project,
+        story=solo_story,
+        branch_name="feature/solo",
+        base_branch="main",
+        head_sha=GATE_SHA,
+        fork_point_sha=GATE_SHA,
+        title="唯一评审人自审",
+        creator=zhangsan_user,
+        status=ChangeSet.STATUS_IN_REVIEW,
+    )
+    solo_review = submit_review(
+        solo_set,
+        zhangsan_user,
+        TeamMember.ROLE_OWNER,
+        CodeReview.VERDICT_APPROVE,
+        "团队内没有其他评审人，允许自审",
+    )
+    assert solo_review.verdict == CodeReview.VERDICT_APPROVE
+    solo_set.refresh_from_db()
+    assert solo_set.status == ChangeSet.STATUS_APPROVED
+    solo_team.delete()
+    checks.append("自审回避：有其他评审人必须回避，唯一评审人允许自审")
+
     # 需求单负责人可以推进自己负责的单子
     sixth = create(zhangsan, base, "负责人自主推进演示单", assignee_id=lisi_id)
     for action in ("start", "submit_test", "submit_accept"):
@@ -1083,6 +1149,7 @@ def main():
     response = zhangsan.post(f"{agents_url}{agent_row['id']}/publish/publish/")
     assert response.status_code == 200, (response.status_code, response.data)
     assert response.data["status"] == "published", response.data["status"]
+    assert response.data["active_version"]["label"] == "1.0", response.data
 
     # 英文名 / 同名唯一；收藏与筛选
     response = zhangsan.post(
@@ -1171,6 +1238,158 @@ def main():
     assert run4.status == AIReviewRun.STATUS_DONE, run4.error
     assert run4.agent_id == agent_row["id"], run4.agent_id
     checks.append("Agent 接入：评审按所选 Agent 执行并记录归属")
+
+    # 平台化：Spec 保存 → 发布快照 → 版本钉住 → 调用账本 → 度量可查
+    from apps.agents import mcp as agent_mcp
+    from apps.agents.models import AgentInvocation, AgentVersion, ToolCallLog
+
+    response = zhangsan.patch(
+        f"{agents_url}{agent_row['id']}/",
+        {
+            "prompt": "自定义系统提示词：只关注事务边界。",
+            "spec": {
+                "scene": "code_review",
+                "instructions": "自定义系统提示词：只关注事务边界。",
+                "tools": {"mode": "auto", "allow": ["read_file", "search_code"]},
+                "limits": {"max_steps": 4, "timeout_seconds": 120},
+                "pricing": {"output_per_1k": 0.002},
+            },
+        },
+        format="json",
+    )
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert (
+        response.data["spec"]["instructions"]
+        == "自定义系统提示词：只关注事务边界。"
+    ), response.data["spec"]["instructions"]
+    assert "你是一名严谨的代码评审员" not in response.data["spec"]["instructions"]
+    assert response.data["spec"]["tools"]["allow"] == [
+        "read_file",
+        "search_code",
+    ], response.data["spec"]
+    assert response.data["spec"]["limits"]["max_steps"] == 4
+    assert response.data["has_unpublished_changes"] is True, response.data
+    response = zhangsan.post(f"{agents_url}{agent_row['id']}/publish/publish/")
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["active_version"]["version"] >= 2, response.data
+    assert response.data["active_version"]["label"] == "1.1", response.data
+    assert response.data["has_unpublished_changes"] is False, response.data
+    assert AgentVersion.objects.filter(agent_id=agent_row["id"]).exists()
+
+    # 用户指定大版本：1.1 -> 2.0，版本号可跳号且必须单调递增
+    response = zhangsan.post(
+        f"{agents_url}{agent_row['id']}/publish/publish/",
+        {"bump": "major", "major": 2, "minor": 0, "note": "契约变更"},
+        format="json",
+    )
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["active_version"]["label"] == "2.0", response.data
+    response = zhangsan.post(
+        f"{agents_url}{agent_row['id']}/publish/publish/",
+        {"bump": "minor", "major": 1, "minor": 2},
+        format="json",
+    )
+    assert response.status_code == 400, (response.status_code, response.data)
+    assert response.data["code"] == "AGENT_VERSION_CONFLICT", response.data
+
+    versions = zhangsan.get(f"{agents_url}{agent_row['id']}/versions/").data
+    assert versions["results"] and versions["results"][0]["active"] is True
+    assert versions["results"][0]["label"] == "2.0", versions["results"][0]
+
+    manifest = zhangsan.get(
+        f"{agents_url}{agent_row['id']}/manifest/"
+    ).data
+    assert manifest["spec"]["tools"]["allow"] == ["read_file", "search_code"]
+    assert manifest["mcp"]["tools"] == ["read_file", "search_code"]
+    assert manifest["mcp"]["endpoint"].endswith("/api/v1/mcp/")
+
+    invocation = AgentInvocation.objects.filter(review_run_id=run4.id).first()
+    assert invocation is not None, "每次评审必须留下调用账本"
+    assert invocation.status == AgentInvocation.STATUS_DONE, invocation.status
+    assert invocation.version_id == run4.agent_version_id
+    assert run4.agent_version_id, "评审必须钉住发布版本"
+
+    metrics = zhangsan.get(
+        f"{agents_url}{agent_row['id']}/metrics/?days=30"
+    ).data
+    assert metrics["totals"]["runs"] >= 1, metrics["totals"]
+    assert metrics["spec_digest"]["tools"] == ["read_file", "search_code"]
+    assert metrics["recent"], metrics["recent"]
+
+    # 工具白名单在会话层生效：未授权的工具直接拒绝，不进入仓库读取
+    restricted = agent_mcp.ToolSession(
+        None,
+        spec={"tools": {"allow": ["get_story_context"], "max_calls": 2}},
+    )
+    denied = restricted.call("read_file", {"path": "app.py"})
+    assert "未授权" in denied, denied
+
+    # MCP 协议：initialize / tools/list / tools/call / 敏感路径拦截 / 无令牌 401
+    token = agent_mcp.mint_session(
+        team_id=team_id,
+        agent_id=agent_row["id"],
+        change_set_id=ai_set.id,
+        scene="code_review",
+        allow=["read_file", "search_code"],
+        max_calls=2,
+    )
+    mcp_url = "/api/v1/mcp/"
+    auth = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+    # 独立客户端：复用登录态会把 Token 头覆写掉，MCP 这里只认 Bearer 会话令牌
+    mcp_client = APIClient()
+    response = mcp_client.post(
+        mcp_url,
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        format="json",
+        **auth,
+    )
+    assert response.data["result"]["capabilities"]["tools"], response.data
+    response = mcp_client.post(
+        mcp_url,
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        format="json",
+        **auth,
+    )
+    assert [row["name"] for row in response.data["result"]["tools"]] == [
+        "read_file",
+        "search_code",
+    ], response.data
+    response = mcp_client.post(
+        mcp_url,
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "read_file",
+                "arguments": {"path": "app.py", "start": 1, "end": 5},
+            },
+        },
+        format="json",
+        **auth,
+    )
+    assert response.data["result"]["isError"] is False, response.data
+    response = mcp_client.post(
+        mcp_url,
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "read_file", "arguments": {"path": ".env"}},
+        },
+        format="json",
+        **auth,
+    )
+    assert response.data["result"]["isError"] is True, response.data
+    response = mcp_client.post(
+        mcp_url,
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {}},
+        format="json",
+    )
+    assert response.status_code == 401, response.status_code
+    checks.append(
+        "智能体平台化：Spec 版本/Manifest/调用账本/度量/MCP 白名单与敏感路径"
+    )
 
     # 接口：GET 汇总 / POST 触发 / 非评审角色 403
     ai_url = code + f"change-sets/{ai_set.id}/ai-review/"
@@ -1336,6 +1555,154 @@ def main():
     assert run9.verdict == AIReviewRun.VERDICT_INSUFFICIENT, run9.verdict
     assert not ReviewComment.objects.filter(ai_run=run9).exists()
     checks.append("AICR：核实不成立只进已排除，不进意见、不算通过")
+
+    # 运行时工具链路：模型自主发起 read_file → MCP 会话执行 → 流水可度量
+    tool_scan = {
+        "summary": "需要读代码确认调用方",
+        "suspicions": [
+            {
+                "file_path": "app.py",
+                "line_no": 13,
+                "kind": "logic",
+                "why": "返回值可能没有判空",
+                "confidence": "mid",
+            }
+        ],
+        "requirement_coverage": [],
+        "security_check": [],
+    }
+    run10 = trigger_review(
+        ai_set,
+        trigger="manual",
+        force=True,
+        agent_id=agent_row["id"],
+        provider=ScriptedProvider(
+            [
+                {"content": json.dumps(tool_scan)},
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call-read-1",
+                            "name": "read_file",
+                            "arguments": json.dumps(
+                                {"path": "app.py", "start": 1, "end": 5}
+                            ),
+                        }
+                    ],
+                },
+                {
+                    "content": json.dumps(
+                        {"confirmed": False, "issue": None, "note": "读过代码后否证"}
+                    )
+                },
+            ]
+        ),
+        mode="fast",
+    )
+    assert run10.status == AIReviewRun.STATUS_DONE, run10.error
+    tool_inv = AgentInvocation.objects.filter(review_run=run10).first()
+    assert tool_inv is not None and tool_inv.tool_calls >= 1, (
+        tool_inv.tool_calls if tool_inv else None
+    )
+    assert ToolCallLog.objects.filter(
+        invocation=tool_inv, tool="read_file", ok=True
+    ).exists(), "工具调用必须留下流水"
+    metrics = zhangsan.get(
+        f"{agents_url}{agent_row['id']}/metrics/?days=30"
+    ).data
+    assert any(row["tool"] == "read_file" for row in metrics["tools"]), metrics[
+        "tools"
+    ]
+    checks.append("智能体运行时：模型自主调用 MCP 工具，流水与度量可追溯")
+
+    # 取证调用失败时走无工具兜底：兜底成功也必须正常收敛，不能因
+    # part_trace 未赋值整轮报废
+    class FallbackProvider:
+        name = "fallback"
+        model = "fallback"
+
+        def __init__(self, scan):
+            self.scan = scan
+            self.calls = 0
+
+        def chat(self, messages, tools=None):
+            from apps.ai_review.providers import ProviderError
+
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "content": json.dumps(self.scan),
+                    "tool_calls": [],
+                    "tokens": 1,
+                }
+            if self.calls == 2:
+                raise ProviderError("模拟取证调用失败")
+            return {
+                "content": json.dumps(
+                    {"confirmed": False, "issue": None, "note": "兜底核验不成立"}
+                ),
+                "tool_calls": [],
+                "tokens": 1,
+            }
+
+    fallback_scan = {
+        "summary": "需要核验一处空值",
+        "suspicions": [
+            {
+                "file_path": "app.py",
+                "line_no": 13,
+                "kind": "nil",
+                "why": "可能没有判空",
+                "confidence": "mid",
+            }
+        ],
+        "requirement_coverage": [],
+        "security_check": [],
+    }
+    run11 = trigger_review(
+        ai_set,
+        trigger="manual",
+        force=True,
+        agent_id=agent_row["id"],
+        provider=FallbackProvider(fallback_scan),
+        mode="fast",
+    )
+    assert run11.status == AIReviewRun.STATUS_DONE, run11.error
+    assert run11.dismissed, run11.dismissed
+    checks.append("AICR：取证失败走无工具兜底，兜底成功仍能收敛")
+
+    # 分支不在镜像里时，merge-base / cherry 都会返回空；不能把"算不出来"
+    # 当成"没有新增"而清空库内提交树快照
+    from apps.stories.services import build_branch_summary
+
+    ghost = Story.objects.create(
+        team=team,
+        project=ai_project,
+        story_no="SMOKE-9999",
+        no_seq=9999,
+        type="feat",
+        title="分支缺失保护",
+        status="developing",
+        priority="p2",
+        creator=zhangsan_user,
+        branch_name="feature/not-in-mirror",
+        base_branch="main",
+    )
+    BranchCommit.objects.create(
+        project=ai_project,
+        story=ghost,
+        branch_name="feature/not-in-mirror",
+        sha="a" * 40,
+        title="快照提交",
+        author="smoke",
+        additions=3,
+        files_changed=1,
+    )
+    ghost_summary = build_branch_summary(ghost)
+    assert ghost_summary["total"] == 1, ghost_summary
+    ghost.delete()
+    checks.append("分支汇总：git ref 缺失时保留库内快照，不静默清零")
 
     # 维度矩阵：没有验收标准时"需求"必须是 unknown，不能算通过
     keys = {row["key"]: row for row in run9.dimensions}
