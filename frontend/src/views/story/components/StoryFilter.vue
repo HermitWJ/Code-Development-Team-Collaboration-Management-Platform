@@ -138,7 +138,8 @@ function reset() {
 }
 .filter__control:hover,
 .filter__control:focus {
-  border-bottom-color: var(--ink);
+  border-bottom-color: var(--accent);
+  color: var(--ink);
 }
 .filter__search {
   border: 0;
@@ -149,11 +150,17 @@ function reset() {
   min-width: 180px;
   flex: 1;
   font-size: var(--fs-body);
+  transition: border-color var(--t-hover) var(--ease-standard),
+    box-shadow var(--t-control) var(--ease-standard);
+}
+.filter__search:hover {
+  border-bottom-color: var(--line-lit);
 }
 .filter__search:focus {
   outline: none;
-  border-bottom: 2px solid var(--ink);
-  padding-bottom: 7px;
+  border-bottom-color: var(--accent);
+  box-shadow: 0 1px 0 0 var(--accent),
+    0 10px 24px -20px rgba(70, 211, 174, 0.8);
 }
 .filter__search:focus-visible {
   outline: 2px solid var(--focus);

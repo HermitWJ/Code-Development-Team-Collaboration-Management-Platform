@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { storyApi } from '../api/story'
+import CountUp from '../components/CountUp.vue'
 import {
   PRIORITY_LABELS,
   STATUS_GLYPHS,
@@ -118,6 +119,16 @@ const mineTotal = computed(() =>
 const mineSegments = computed(() =>
   (mine.value?.status_distribution || []).filter((row) => row.count > 0)
 )
+
+// 图表交互：悬停环上扇区 / 趋势柱，联动图例与中心文案
+const hoverStatus = ref('')
+const hoverDay = ref(null)
+const hoverRow = computed(
+  () =>
+    (stats.value?.status_distribution || []).find(
+      (row) => row.status === hoverStatus.value
+    ) || null
+)
 </script>
 
 <template>
@@ -172,7 +183,9 @@ const mineSegments = computed(() =>
       <div class="kpi-grid">
         <div v-for="item in kpis" :key="item.key" class="kpi">
           <div class="kpi__label u-label">{{ item.label }}</div>
-          <div class="kpi__value u-num" :style="{ color: item.color }">{{ item.value }}</div>
+          <div class="kpi__value u-num" :style="{ color: item.color }">
+            <CountUp :value="item.value" />
+          </div>
         </div>
       </div>
 
@@ -186,25 +199,48 @@ const mineSegments = computed(() =>
           <div class="donut-wrap">
             <svg class="donut" viewBox="0 0 140 140" role="img" aria-label="需求状态分布环形图">
               <circle cx="70" cy="70" r="54" fill="none" stroke="var(--line-hair)" stroke-width="16" />
-              <circle
-                v-for="segment in donutSegments"
-                :key="segment.status"
-                cx="70" cy="70" r="54"
-                fill="none"
-                :stroke="segment.color"
-                stroke-width="16"
-                :stroke-dasharray="`${segment.length} ${CIRCUMFERENCE - segment.length}`"
-                :stroke-dashoffset="`-${segment.offset}`"
-                transform="rotate(-90 70 70)"
-              />
-              <text x="70" y="68" text-anchor="middle" class="donut__num">{{ stats.total }}</text>
-              <text x="70" y="88" text-anchor="middle" class="donut__label">需求总数</text>
+              <g class="donut__ring">
+                <circle
+                  v-for="segment in donutSegments"
+                  :key="segment.status"
+                  class="donut__seg"
+                  :class="{
+                    'is-active': hoverStatus === segment.status,
+                    'is-dim': hoverStatus && hoverStatus !== segment.status,
+                  }"
+                  cx="70" cy="70" r="54"
+                  fill="none"
+                  :stroke="segment.color"
+                  stroke-width="16"
+                  :stroke-dasharray="`${segment.length + 1.2} ${CIRCUMFERENCE - segment.length - 1.2}`"
+                  :stroke-dashoffset="`-${segment.offset}`"
+                  transform="rotate(-90 70 70)"
+                  @mouseenter="hoverStatus = segment.status"
+                  @mouseleave="hoverStatus = ''"
+                >
+                  <title>{{ statusLabel(segment.status) }} · {{ segment.count }}</title>
+                </circle>
+              </g>
+              <template v-if="hoverRow">
+                <text x="70" y="68" text-anchor="middle" class="donut__num">{{ hoverRow.count }}</text>
+                <text x="70" y="88" text-anchor="middle" class="donut__label">{{ statusLabel(hoverRow.status) }}</text>
+              </template>
+              <template v-else>
+                <text x="70" y="68" text-anchor="middle" class="donut__num">{{ stats.total }}</text>
+                <text x="70" y="88" text-anchor="middle" class="donut__label">需求总数</text>
+              </template>
             </svg>
             <div class="legend">
               <div
                 v-for="row in stats.status_distribution"
                 :key="row.status"
                 class="legend__row"
+                :class="{
+                  'is-active': hoverStatus === row.status,
+                  'is-dim': hoverStatus && hoverStatus !== row.status,
+                }"
+                @mouseenter="hoverStatus = row.status"
+                @mouseleave="hoverStatus = ''"
               >
                 <span class="legend__dot" :style="{ background: toneVar(row.status) }"></span>
                 <span class="status-chip" :data-tone="STATUS_TONES[row.status]">
@@ -231,25 +267,51 @@ const mineSegments = computed(() =>
           <svg class="trend" viewBox="0 0 420 170" role="img" aria-label="近七天新建与发布趋势">
             <line v-for="n in 4" :key="`grid-${n}`" x1="16" :y1="20 + (n - 1) * 34" x2="410"
               :y2="20 + (n - 1) * 34" stroke="var(--line-hair)" stroke-width="1" />
-            <g v-for="(day, index) in trend" :key="day.date">
+            <g
+              v-for="(day, index) in trend"
+              :key="day.date"
+              class="trend__day"
+              @mouseenter="hoverDay = day"
+              @mouseleave="hoverDay = null"
+            >
               <rect
-                :x="24 + index * 56" :y="136 - (day.created / trendMax) * 110"
-                width="16" :height="(day.created / trendMax) * 110"
-                fill="var(--status-developing)" rx="1"
+                v-if="hoverDay === day"
+                class="trend__band"
+                :x="20 + index * 56" y="16" width="56" height="124" rx="8"
               />
               <rect
+                class="trend__bar"
+                :class="{ 'is-dim': hoverDay && hoverDay !== day }"
+                :style="{ animationDelay: `${index * 60}ms` }"
+                :x="24 + index * 56" :y="136 - (day.created / trendMax) * 110"
+                width="16" :height="(day.created / trendMax) * 110"
+                fill="var(--status-developing)" rx="2"
+              />
+              <rect
+                class="trend__bar"
+                :class="{ 'is-dim': hoverDay && hoverDay !== day }"
+                :style="{ animationDelay: `${index * 60 + 40}ms` }"
                 :x="44 + index * 56" :y="136 - (day.released / trendMax) * 110"
                 width="16" :height="(day.released / trendMax) * 110"
-                fill="var(--status-released)" rx="1"
+                fill="var(--status-released)" rx="2"
               />
               <text :x="42 + index * 56" y="154" text-anchor="middle" class="trend__label">
                 {{ day.date.slice(5) }}
               </text>
+              <rect
+                :x="20 + index * 56" y="16" width="56" height="134"
+                fill="transparent"
+              />
             </g>
           </svg>
           <div class="card__foot">
-            新建合计 {{ trend.reduce((sum, day) => sum + day.created, 0) }} 条 · 发布合计
-            {{ trend.reduce((sum, day) => sum + day.released, 0) }} 条
+            <template v-if="hoverDay">
+              {{ hoverDay.date }} · 新建 {{ hoverDay.created }} 条 · 发布 {{ hoverDay.released }} 条
+            </template>
+            <template v-else>
+              新建合计 {{ trend.reduce((sum, day) => sum + day.created, 0) }} 条 · 发布合计
+              {{ trend.reduce((sum, day) => sum + day.released, 0) }} 条
+            </template>
           </div>
         </section>
 
@@ -325,27 +387,27 @@ const mineSegments = computed(() =>
         <div class="mine__kpis">
           <div class="mine__kpi">
             <div class="u-label">我创建</div>
-            <div class="mine__num u-num">{{ mine.created }}</div>
+            <div class="mine__num u-num"><CountUp :value="mine.created" /></div>
           </div>
           <div class="mine__kpi">
             <div class="u-label">我负责</div>
-            <div class="mine__num u-num">{{ mine.assigned }}</div>
+            <div class="mine__num u-num"><CountUp :value="mine.assigned" /></div>
           </div>
           <div class="mine__kpi">
             <div class="u-label">进行中</div>
             <div class="mine__num u-num" style="color: var(--status-developing)">
-              {{ mine.in_progress }}
+              <CountUp :value="mine.in_progress" />
             </div>
           </div>
           <div class="mine__kpi">
             <div class="u-label">已发布</div>
             <div class="mine__num u-num" style="color: var(--status-released)">
-              {{ mine.released }}
+              <CountUp :value="mine.released" />
             </div>
           </div>
           <div class="mine__kpi">
             <div class="u-label">我操作的流转</div>
-            <div class="mine__num u-num">{{ mine.transitions }}</div>
+            <div class="mine__num u-num"><CountUp :value="mine.transitions" /></div>
           </div>
         </div>
 
@@ -427,26 +489,56 @@ const mineSegments = computed(() =>
 }
 .board__project { font-weight: 600; }
 .board__rule {
-  height: 2px;
-  background: var(--line-base);
+  height: 1px;
   margin-bottom: var(--space-8);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 55%, transparent),
+    color-mix(in srgb, var(--accent-blue) 35%, transparent) 38%,
+    var(--line-hair) 78%
+  );
 }
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  border: 1px solid var(--line-base);
-  margin-bottom: var(--space-8);
+  gap: var(--space-3);
+  margin-bottom: var(--space-6);
 }
 .kpi {
+  position: relative;
+  overflow: hidden;
   padding: var(--space-4) var(--space-6);
-  border-right: 1px solid var(--line-hair);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
+  transition: transform var(--t-hover) var(--ease-spring),
+    border-color var(--t-hover) var(--ease-standard),
+    box-shadow var(--t-hover) var(--ease-standard);
 }
-.kpi:last-child { border-right: 0; }
+.kpi::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--space-6);
+  width: 28px;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-grad);
+  opacity: 0.75;
+}
+.kpi:hover {
+  transform: translateY(-2px);
+  border-color: var(--line-lit);
+  box-shadow: var(--shadow-2);
+}
 .kpi__value {
-  font-size: 32px;
-  line-height: 40px;
-  font-weight: 600;
-  margin-top: var(--space-1);
+  font-size: clamp(26px, 2.2vw, 34px);
+  line-height: 1.18;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  margin-top: var(--space-2);
+  text-shadow: 0 0 26px color-mix(in srgb, currentColor 32%, transparent);
 }
 .board__grid {
   display: grid;
@@ -455,9 +547,32 @@ const mineSegments = computed(() =>
   margin-bottom: var(--space-6);
 }
 .card {
-  border: 1px solid var(--line-base);
-  background: var(--bg-surface);
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
   padding: var(--space-6);
+  transition: transform 220ms var(--ease-spring),
+    border-color var(--t-hover) var(--ease-standard),
+    box-shadow var(--t-hover) var(--ease-standard);
+}
+.card:hover {
+  border-color: var(--line-lit);
+  box-shadow: var(--shadow-2);
+}
+.card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 26%, transparent),
+    transparent 46%
+  );
+  pointer-events: none;
 }
 .card__head {
   display: flex;
@@ -483,7 +598,12 @@ const mineSegments = computed(() =>
   align-items: center;
   gap: var(--space-8);
 }
-.donut { width: 160px; height: 160px; flex: 0 0 160px; }
+.donut {
+  width: 160px;
+  height: 160px;
+  flex: 0 0 160px;
+  filter: drop-shadow(0 6px 24px rgba(91, 157, 249, 0.22));
+}
 .donut__num {
   fill: var(--ink);
   font-size: 26px;
@@ -491,13 +611,39 @@ const mineSegments = computed(() =>
   font-family: var(--font-ui);
 }
 .donut__label { fill: var(--ink-3); font-size: 10px; }
+/* 环体入场：轻微旋转放大；悬停扇区加粗、其余变淡 */
+.donut__ring {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: donut-in 820ms var(--ease-out) backwards;
+}
+.donut__seg {
+  cursor: pointer;
+  transition: stroke-width 220ms var(--ease-standard),
+    opacity 220ms var(--ease-standard);
+}
+.donut__seg.is-active { stroke-width: 22; }
+.donut__seg.is-dim { opacity: 0.26; }
+@keyframes donut-in {
+  from {
+    transform: scale(0.9) rotate(-14deg);
+    opacity: 0;
+  }
+}
 .legend { flex: 1; min-width: 0; }
 .legend__row {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 3px 0;
+  padding: 3px var(--space-2);
+  border-radius: var(--radius-sm);
+  transition: background-color var(--t-fast) var(--ease-standard),
+    opacity var(--t-fast) var(--ease-standard);
 }
+.legend__row.is-active {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.legend__row.is-dim { opacity: 0.4; }
 .legend__dot {
   display: inline-block;
   width: 8px;
@@ -509,6 +655,19 @@ const mineSegments = computed(() =>
 .legend__num { margin-left: auto; font-variant-numeric: tabular-nums; }
 .trend { width: 100%; height: auto; }
 .trend__label { fill: var(--ink-3); font-size: 10px; }
+/* 柱状图：进入时从底部生长；悬停高亮当天并压暗其它天 */
+.trend__day { cursor: crosshair; }
+.trend__bar {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: bar-rise 640ms var(--ease-out) backwards;
+  transition: opacity 200ms var(--ease-standard);
+}
+.trend__bar.is-dim { opacity: 0.3; }
+.trend__band { fill: color-mix(in srgb, var(--accent-blue) 9%, transparent); }
+@keyframes bar-rise {
+  from { transform: scaleY(0); }
+}
 .bars { display: flex; flex-direction: column; gap: var(--space-3); }
 .bar-row {
   display: grid;
@@ -519,10 +678,19 @@ const mineSegments = computed(() =>
 .bar-row__name { font-size: var(--fs-body); }
 .bar-row__track {
   height: 8px;
-  background: var(--bg-sunken);
   overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--bg-sunken);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
 }
-.bar-row__fill { display: block; height: 100%; min-width: 2px; }
+.bar-row__fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: var(--radius-pill);
+  box-shadow: 0 0 12px -3px currentColor;
+  transition: width 600ms var(--ease-out);
+}
 .bar-row__meta { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
 .type-row {
   display: flex;
@@ -533,8 +701,10 @@ const mineSegments = computed(() =>
   border-top: 1px solid var(--line-hair);
 }
 .type-pill {
-  padding: 2px 8px;
-  border: 1px solid var(--line-base);
+  padding: 3px 10px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent-blue) 7%, transparent);
   color: var(--ink-2);
   font-size: 11px;
 }
@@ -542,13 +712,19 @@ const mineSegments = computed(() =>
 .mine__kpis {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: var(--space-4);
+  gap: var(--space-3);
   margin-bottom: var(--space-8);
 }
 .mine__kpi {
   padding: var(--space-3) var(--space-4);
-  background: var(--bg-sunken);
-  border-left: 2px solid var(--line-base);
+  border: 1px solid var(--line-hair);
+  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-sunken) 72%, transparent);
+  transition: border-color var(--t-hover) var(--ease-standard);
+}
+.mine__kpi:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .mine__num { font-size: 24px; line-height: 32px; font-weight: 600; }
 .mine__split {
@@ -559,11 +735,14 @@ const mineSegments = computed(() =>
 .mine__sub { margin-bottom: var(--space-3); }
 .stack {
   display: flex;
-  height: 14px;
-  background: var(--bg-sunken);
+  height: 12px;
   overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--bg-sunken);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 .stack__seg { display: block; height: 100%; }
+.stack__seg + .stack__seg { box-shadow: -1px 0 0 rgba(0, 0, 0, 0.45); }
 .mine__legend {
   display: flex;
   flex-wrap: wrap;
@@ -590,11 +769,35 @@ const mineSegments = computed(() =>
   justify-content: flex-end;
   margin-top: var(--space-6);
 }
+@media (max-width: 1200px) {
+  .donut-wrap {
+    justify-content: center;
+    gap: var(--space-8);
+  }
+  .legend {
+    flex: 0 1 340px;
+  }
+}
+@media (max-width: 860px) {
+  .kpi-grid,
+  .mine__kpis {
+    grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  }
+  .donut-wrap {
+    justify-content: center;
+  }
+  .legend {
+    flex: 1 1 auto;
+  }
+}
 @media (max-width: 992px) {
   .board__grid, .mine__split { grid-template-columns: 1fr; }
-  .kpi-grid, .mine__kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .kpi { border-bottom: 1px solid var(--line-hair); }
   .board__head { flex-direction: column; align-items: flex-start; }
+  .board__head-right {
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: var(--space-6);
+  }
   .board__scope { text-align: left; }
 }
 </style>

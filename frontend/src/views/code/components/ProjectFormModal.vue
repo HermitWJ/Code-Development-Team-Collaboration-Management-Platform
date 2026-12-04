@@ -255,7 +255,7 @@ async function submit() {
 <style scoped>
 .project-modal { width: min(620px, 100%); }
 .modal__lead { margin-bottom: var(--space-6); }
-.field { margin-bottom: var(--space-5); }
+.field { margin-bottom: var(--space-6); }
 .field__label { display: block; font-size: var(--fs-label); color: var(--ink-2); margin-bottom: var(--space-2); }
 .field__label em { color: var(--signal-error); font-style: normal; }
 .field__label-inline { display: flex; align-items: center; gap: var(--space-2); }
@@ -279,7 +279,7 @@ async function submit() {
   margin-top: var(--space-3);
   align-items: center;
 }
-.preview-box { margin-bottom: var(--space-5); }
+.preview-box { margin-bottom: var(--space-4); }
 .preview-box .u-label { display: block; margin-bottom: var(--space-2); }
 .modal__actions {
   display: flex;

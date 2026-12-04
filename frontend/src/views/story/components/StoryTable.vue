@@ -17,6 +17,10 @@ const story = useStoryStore()
 const team = useTeamStore()
 const toast = useToastStore()
 
+function remove(row, event) {
+  emit('delete', row, event?.currentTarget?.closest('tr') || null)
+}
+
 async function open(row) {
   try {
     await story.openDetail(props.teamId, row.id)
@@ -130,7 +134,7 @@ async function open(row) {
                 v-if="team.canManage"
                 class="btn btn--quiet btn--sm btn--danger"
                 :aria-label="`删除 ${row.story_no}`"
-                @click.stop="emit('delete', row)"
+                @click.stop="remove(row, $event)"
               >
                 删除
               </button>
