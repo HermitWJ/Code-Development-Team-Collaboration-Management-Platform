@@ -57,14 +57,40 @@ async function logout() {
         :aria-label="theme.mode === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
         @click="theme.toggle()"
       >
-        {{ theme.mode === 'dark' ? '☀ 浅色' : '☾ 深色' }}
+        <svg
+          v-if="theme.mode === 'dark'"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="4.2" />
+          <path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6" />
+        </svg>
+        <svg
+          v-else
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M20.4 14.6A8.4 8.4 0 0 1 9.4 3.6a7.2 7.2 0 1 0 11 11Z" />
+        </svg>
+        {{ theme.mode === 'dark' ? '浅色' : '深色' }}
       </button>
-      <span class="top__sep"></span>
-      <span class="u-label">角色</span>
-      <span class="top__role u-mono">{{ roleLabel }}</span>
-      <span class="top__sep"></span>
-      <span class="u-label">当前身份</span>
-      <span>{{ userStore.user?.display_name || '—' }}</span>
+      <div class="top__who">
+        <span class="top__sep"></span>
+        <span class="u-label">角色</span>
+        <span class="top__role u-mono">{{ roleLabel }}</span>
+        <span class="top__sep"></span>
+        <span class="u-label">当前身份</span>
+        <span class="top__name">{{ userStore.user?.display_name || '—' }}</span>
+      </div>
       <button class="btn btn--quiet btn--sm" @click="logout">退出</button>
     </div>
   </header>
@@ -72,6 +98,9 @@ async function logout() {
 
 <style scoped>
 .top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   height: var(--topbar-h);
   flex: 0 0 var(--topbar-h);
   display: flex;
@@ -79,8 +108,26 @@ async function logout() {
   justify-content: space-between;
   gap: var(--space-6);
   padding: 0 var(--margin);
-  border-bottom: 1px solid var(--line-base);
-  background: var(--bg-paper);
+  border-bottom: 1px solid var(--glass-border);
+  background: var(--surface-glass);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+}
+.top::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--accent) 32%, transparent) 22%,
+    color-mix(in srgb, var(--accent-blue) 30%, transparent) 62%,
+    transparent
+  );
+  pointer-events: none;
 }
 .top__left {
   display: flex;
@@ -100,12 +147,33 @@ async function logout() {
   height: 16px;
   background: var(--line-base);
 }
+.top__who {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.top__name {
+  white-space: nowrap;
+}
 .top__role {
   color: var(--ink);
+  padding: 1px 8px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .top__theme {
   border: 1px solid var(--line-base);
-  min-width: 62px;
+  min-width: 74px;
+}
+.top__theme svg {
+  width: 14px;
+  height: 14px;
+}
+@media (max-width: 1240px) {
+  .top__who {
+    display: none;
+  }
 }
 @media (max-width: 992px) {
   .top__manage {

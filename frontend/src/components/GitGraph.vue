@@ -158,6 +158,7 @@ const layout = computed(() => {
     rows.push({
       node,
       lane,
+      order: index,
       x: xOf(lane),
       y: yOf(index),
       title,
@@ -217,7 +218,10 @@ const layout = computed(() => {
 
 function edgePath(edge) {
   if (edge.straight) {
-    return `M ${edge.x1} ${edge.y1} L ${edge.x2} ${edge.y2}`
+    // 与折线保持一致：统一从较上的一端起笔，便于水流方向统一向上
+    const yTop = Math.min(edge.y1, edge.y2)
+    const yBot = Math.max(edge.y1, edge.y2)
+    return `M ${edge.x1} ${yTop} L ${edge.x2} ${yBot}`
   }
   // 统一从上端画到下端：git 遍历序里父提交可能显示在子提交下方，
   // 固定“从父画到子”会产生反向尖刺，这里始终取 y 小的一端为起点
@@ -245,6 +249,16 @@ function edgePath(edge) {
   ].join(' ')
 }
 
+// 每条连线用「下淡上亮」的竖直渐变描边：越靠近新提交越亮，方向即时间方向
+const gradId = (color) => `gg-${String(color || '').replace(/[^a-zA-Z0-9]/g, '')}`
+const edgeColors = computed(() => [...new Set(layout.value.edges.map((edge) => edge.color))])
+
+// 小光点的相位：错开一个周期，保证整棵树随时都有几颗在游走
+function flowDelay(index) {
+  return `${((index * 0.23) % 1.6).toFixed(2)}s`
+}
+
+
 function select(node) {
   emit('select', node)
 }
@@ -263,20 +277,54 @@ function select(node) {
         :width="layout.width"
         :height="layout.height"
       >
-        <path
-          v-for="(edge, index) in layout.edges"
-          :key="`edge-${index}`"
-          class="git-graph__edge"
-          :class="{ 'git-graph__edge--bend': !edge.straight }"
-          :stroke="edge.color"
-          :d="edgePath(edge)"
-        />
+        <defs>
+          <linearGradient
+            v-for="color in edgeColors"
+            :id="gradId(color)"
+            :key="color"
+            x1="0"
+            :y1="layout.height"
+            x2="0"
+            y2="0"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop offset="0" :stop-color="color" stop-opacity="0.22" />
+            <stop offset="0.55" :stop-color="color" stop-opacity="0.42" />
+            <stop offset="1" :stop-color="color" stop-opacity="0.8" />
+          </linearGradient>
+        </defs>
+        <g class="git-graph__edges">
+          <path
+            v-for="(edge, index) in layout.edges"
+            :key="`edge-${index}`"
+            class="git-graph__edge"
+            :class="{ 'git-graph__edge--bend': !edge.straight }"
+            :stroke="`url(#${gradId(edge.color)})`"
+            :d="edgePath(edge)"
+          />
+
+          <!-- 流光：一颗 4px 的小圆点沿连线向上走，只有点、没有条 -->
+          <circle
+            v-for="(edge, index) in layout.edges"
+            :key="`flow-${index}`"
+            class="git-graph__flow-dot"
+            r="2.2"
+            fill="#ffffff"
+            :stroke="edge.color"
+            stroke-width="1.1"
+            :style="{
+              offsetPath: `path(${JSON.stringify(edgePath(edge))})`,
+              animationDelay: flowDelay(index),
+            }"
+          />
+        </g>
 
         <g
           v-for="row in layout.rows"
           :key="row.node.sha"
           class="git-graph__row"
           :class="{ 'is-selected': row.node.sha === selected }"
+          :style="{ animationDelay: `${row.order * 16}ms` }"
           @click="select(row.node)"
         >
           <rect
@@ -287,6 +335,8 @@ function select(node) {
             :height="ROW_HEIGHT"
             rx="3"
           />
+
+
 
           <template v-if="row.isMerge">
             <!-- merge commit：空心环 + 内点，区别于普通提交 -->
@@ -334,15 +384,19 @@ function select(node) {
 .git-graph__scroll {
   overflow: auto;
   max-height: 560px;
-  border: 1px solid var(--line-base);
-  background: var(--bg-surface);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
 }
 .git-graph__svg {
   display: block;
 }
 .git-graph__state {
   padding: var(--space-6);
-  border: 1px solid var(--line-base);
+  border: 1px dashed var(--line-base);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
   color: var(--ink-3);
   font-size: var(--fs-body);
 }
@@ -353,15 +407,51 @@ function select(node) {
 .git-graph__edge--bend {
   opacity: 0.9;
 }
+/* 流光：一颗 4px 圆点沿连线向上走（offset-path），两端淡入淡出避免瞬移 */
+.git-graph__flow-dot {
+  offset-distance: 0%;
+  offset-rotate: 0deg;
+  opacity: 0;
+  pointer-events: none;
+}
+@supports (offset-path: path("M0 0 L1 1")) {
+  .git-graph__flow-dot {
+    animation: dot-flow 1.6s linear infinite;
+  }
+}
+@keyframes dot-flow {
+  0% {
+    offset-distance: 100%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    offset-distance: 0%;
+    opacity: 0;
+  }
+}
+/* 提交行：按时间从旧到新依次浮入 */
 .git-graph__row {
   cursor: pointer;
+  animation: node-in 420ms var(--ease-out) backwards;
+}
+@keyframes node-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
 }
 .git-graph__rowbg {
   fill: transparent;
   transition: fill var(--t-fast) var(--ease-standard);
 }
 .git-graph__row:hover .git-graph__rowbg {
-  fill: var(--bg-sunken);
+  fill: color-mix(in srgb, var(--accent) 7%, transparent);
 }
 .git-graph__row:hover .git-graph__title {
   fill: var(--tree-color);
@@ -381,6 +471,20 @@ function select(node) {
 .git-graph__head-ring {
   fill: none;
   stroke-width: 1.5;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: head-pulse 2.6s var(--ease-standard) infinite;
+}
+@keyframes head-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.3);
+    opacity: 0.3;
+  }
 }
 .git-graph__sha {
   font-family: var(--font-mono);

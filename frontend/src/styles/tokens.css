@@ -1,56 +1,98 @@
-/* 工程控制台 · 设计令牌 v2.1
-   方向：开发者工作台。近黑三层底 + 1px 结构线 + 等宽单号 + 单一低饱和青绿。
-   v2.1：拆出浅色主题；状态主线五态各占一个色相，取消/挂起为旁路态。
-   详见《前端视觉设计调研与设计准则.md》v2.0。 */
+/* 深空协作台 · 设计令牌 v3.0
+   方向：工程控制台的信息密度 + 深空极光的质感。
+   —— 秩序来自 8px 基线、等宽编号与 1px 结构线；
+   —— 高级感来自极光底、玻璃表面、渐变强调色与克制的微交互。
+   全部组件只引用本文件令牌，明暗主题只覆盖颜色层。 */
 
 :root {
-  /* 近黑三层表面，不是纯黑 */
-  --bg-paper: #0E1116;
-  --bg-surface: #141920;
-  --bg-sunken: #1B222B;
-  --bg-raised: #222B36;
+  /* ---------- 表面：深空三层底 ---------- */
+  --bg-void: #04070E;
+  --bg-paper: #080C15;
+  --bg-surface: #0F1626;
+  --bg-sunken: #162033;
+  --bg-raised: #1F2B42;
 
-  /* 明度层级代替多色 */
-  --ink: #E6EDF3;
-  --ink-2: #9AA7B4;
-  --ink-3: #6B7885;
-  --line-hair: #232C36;
-  --line-base: #34404D;
+  /* 玻璃层：用于侧栏、顶栏、弹窗、抽屉、浮层 */
+  --surface-glass: rgba(16, 22, 36, 0.62);
+  --surface-glass-strong: rgba(18, 25, 41, 0.86);
+  --glass-border: rgba(160, 190, 230, 0.16);
+  --glass-sheen: linear-gradient(
+    152deg,
+    rgba(255, 255, 255, 0.09) 0%,
+    rgba(255, 255, 255, 0.02) 34%,
+    rgba(255, 255, 255, 0) 62%
+  );
+  --blur-glass: blur(22px) saturate(165%);
 
-  /* 单一强调色：终端青绿 */
-  --accent: #4CC2A1;
-  --accent-strong: #6FE0BE;
-  --accent-ink: #06231B;
-  --accent-soft: rgba(76, 194, 161, 0.12);
-  --signal-warn: #D9A441;
-  --signal-error: #E5786B;
-  --focus: #4CC2A1;
-  --overlay: rgba(4, 7, 10, 0.72);
+  /* 卡片表面：底色不透明保证表格/正文可读，叠一层极淡冷光高光 */
+  --card-fill: linear-gradient(
+      158deg,
+      rgba(96, 168, 255, 0.06) 0%,
+      rgba(255, 255, 255, 0.014) 38%,
+      rgba(255, 255, 255, 0) 72%
+    ),
+    var(--bg-surface);
 
-  /* 状态五色：灰蓝 → 蓝 → 紫 → 琥珀 → 青绿，亮度接近但色相分离 */
-  --status-planning: #93A7BC;
-  --status-developing: #5FA8F5;
-  --status-pending-test: #B98AF0;
-  --status-pending-accept: #E8AF55;
-  --status-accepted: #6FC7C0;
-  --status-released: #4CC2A1;
-  --status-branch: #9A8C80;
-  --status-soft-alpha: 0.16;
+  /* ---------- 文字与结构线 ---------- */
+  --ink: #EAF1F9;
+  --ink-2: #A3B2C6;
+  --ink-3: #7B8AA1;
+  --line-hair: #202B40;
+  --line-base: #33415C;
+  --line-lit: rgba(150, 185, 235, 0.3);
 
-  /* 等宽 + 无衬线，没有独立艺术字字体 */
-  --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
+  /* ---------- 强调色：极光青 → 星蓝 → 幽紫 ---------- */
+  --accent: #46D3AE;
+  --accent-strong: #6CECC7;
+  --accent-blue: #5B9DF9;
+  --accent-violet: #9B8CFF;
+  --accent-ink: #03150F;
+  --accent-soft: rgba(70, 211, 174, 0.12);
+  --accent-grad: linear-gradient(102deg, #46D3AE 0%, #5B9DF9 56%, #9B8CFF 100%);
+  --accent-grad-soft: linear-gradient(
+    102deg,
+    rgba(70, 211, 174, 0.18) 0%,
+    rgba(91, 157, 249, 0.16) 56%,
+    rgba(155, 140, 255, 0.16) 100%
+  );
+
+  --signal-warn: #E8B15C;
+  --signal-error: #F0736A;
+  --focus: #58DEC0;
+  --overlay: rgba(3, 6, 12, 0.66);
+
+  /* ---------- 状态五色 + 旁路 ---------- */
+  --status-planning: #93A9C6;
+  --status-developing: #5AA9FF;
+  --status-pending-test: #B78CFF;
+  --status-pending-accept: #F0B45E;
+  --status-accepted: #5FD3C6;
+  --status-released: #46D3AE;
+  --status-branch: #8E9AAB;
+  --status-soft-alpha: 0.14;
+
+  /* ---------- 字体 ---------- */
+  --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas,
+    "Liberation Mono", monospace;
   --font-display: var(--font-ui);
 
-  /* 字阶：后台用 1.2 系数，标题层级只有 3 级 */
-  --fs-display: 36px;  --lh-display: 44px;
-  --fs-h1: 28px;       --lh-h1: 36px;
-  --fs-h2: 20px;       --lh-h2: 28px;
-  --fs-body: 14px;     --lh-body: 22px;
-  --fs-label: 12px;    --lh-label: 18px;
-  --fs-mono: 13px;     --lh-mono: 20px;
+  /* ---------- 字阶：标题流体缩放，正文保持后台稳定 ---------- */
+  --fs-display: clamp(28px, 2.7vw, 38px);
+  --lh-display: 1.16;
+  --fs-h1: 26px;
+  --lh-h1: 34px;
+  --fs-h2: 19px;
+  --lh-h2: 27px;
+  --fs-body: 14px;
+  --lh-body: 22px;
+  --fs-label: 12px;
+  --lh-label: 18px;
+  --fs-mono: 13px;
+  --lh-mono: 20px;
 
-  /* 8px 基线 */
+  /* ---------- 8px 基线 ---------- */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -60,56 +102,121 @@
   --space-12: 48px;
   --space-16: 64px;
 
-  /* 十二列网格 */
+  /* ---------- 布局 ---------- */
   --cols: 12;
   --gutter: 24px;
   --margin: 32px;
   --baseline: 8px;
-  --maxw: 1400px;
-  --sidebar-w: 224px;
-  --topbar-h: 56px;
+  --maxw: 1440px;
+  --sidebar-w: 236px;
+  --topbar-h: 60px;
 
-  --radius-sm: 2px;
-  --radius-md: 3px;
+  /* ---------- 圆角：从卡片到胶囊 ---------- */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-pill: 999px;
 
+  /* ---------- 阴影：结构线优先，冷调柔光其次 ---------- */
+  --shadow-1: 0 1px 0 rgba(255, 255, 255, 0.055) inset,
+    0 2px 4px rgba(0, 0, 0, 0.42), 0 14px 30px -22px rgba(0, 0, 0, 0.95);
+  --shadow-2: 0 1px 0 rgba(255, 255, 255, 0.07) inset,
+    0 22px 48px -26px rgba(0, 0, 0, 1), 0 0 0 1px rgba(150, 185, 235, 0.1);
+  --shadow-pop: 0 32px 90px -32px rgba(0, 0, 0, 0.95),
+    0 0 0 1px rgba(147, 183, 232, 0.12),
+    0 0 60px -20px rgba(91, 157, 249, 0.25);
+  --shadow-glow: 0 0 0 1px rgba(70, 211, 174, 0.32),
+    0 10px 32px -14px rgba(70, 211, 174, 0.45);
+  --shadow-btn: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-btn-hover: 0 8px 20px -14px rgba(0, 0, 0, 0.9);
+
+  /* ---------- 动效 ---------- */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-out: cubic-bezier(0, 0, 0, 1);
   --ease-in: cubic-bezier(0.3, 0, 1, 1);
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
   --t-fast: 120ms;
-  --t-hover: 150ms;
-  --t-control: 200ms;
-  --t-panel: 280ms;
+  --t-hover: 180ms;
+  --t-control: 220ms;
+  --t-panel: 320ms;
   --t-panel-out: 240ms;
+
+  color-scheme: dark;
 }
 
-/* 浅色主题：只覆盖颜色令牌，组件样式一律 var(--...)，无需改结构 */
+/* 浅色主题：只覆盖颜色与光影，结构不动 */
 :root[data-theme="light"] {
-  --bg-paper: #F7F9FB;
+  /* 浅色：纯白纸面，层次靠描边 + 阴影，不靠灰底 */
+  --bg-void: #FFFFFF;
+  --bg-paper: #FFFFFF;
   --bg-surface: #FFFFFF;
-  --bg-sunken: #F1F4F7;
-  --bg-raised: #E9EEF3;
+  --bg-sunken: #F7FAFE;
+  --bg-raised: #EFF4FB;
 
-  --ink: #17222E;
-  --ink-2: #516171;
-  --ink-3: #7C8B99;
-  --line-hair: #E3E9EF;
-  --line-base: #C9D4DE;
+  --surface-glass: rgba(255, 255, 255, 0.86);
+  --surface-glass-strong: rgba(255, 255, 255, 0.96);
+  --glass-border: rgba(27, 46, 74, 0.12);
+  --glass-sheen: linear-gradient(
+    152deg,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(255, 255, 255, 0.4) 40%,
+    rgba(255, 255, 255, 0) 68%
+  );
+  --card-fill: linear-gradient(
+      158deg,
+      rgba(37, 99, 201, 0.035) 0%,
+      rgba(255, 255, 255, 0) 46%
+    ),
+    #FFFFFF;
 
-  --accent: #0E8F72;
-  --accent-strong: #0B735C;
+  --ink: #0B1422;
+  --ink-2: #42536B;
+  --ink-3: #62748C;
+  --line-hair: #E6EDF7;
+  --line-base: #C6D4E6;
+  --line-lit: rgba(37, 99, 201, 0.32);
+
+  --accent: #0B8068;
+  --accent-strong: #076051;
+  --accent-blue: #1F5FC4;
+  --accent-violet: #6553C8;
   --accent-ink: #FFFFFF;
-  --accent-soft: rgba(14, 143, 114, 0.10);
-  --signal-warn: #A97415;
-  --signal-error: #C64636;
-  --focus: #0E8F72;
-  --overlay: rgba(23, 34, 46, 0.42);
+  --accent-soft: rgba(11, 128, 104, 0.1);
+  --accent-grad: linear-gradient(102deg, #0B8068 0%, #1F5FC4 58%, #6553C8 100%);
+  --accent-grad-soft: linear-gradient(
+    102deg,
+    rgba(11, 128, 104, 0.16) 0%,
+    rgba(31, 95, 196, 0.13) 58%,
+    rgba(101, 83, 200, 0.13) 100%
+  );
 
-  --status-planning: #64748B;
-  --status-developing: #2563A8;
-  --status-pending-test: #7A4BB5;
-  --status-pending-accept: #A86A12;
-  --status-accepted: #2F8F88;
-  --status-released: #0E8F72;
-  --status-branch: #8A7B70;
+  --signal-warn: #9A6508;
+  --signal-error: #BC3D2D;
+  --focus: #0B8068;
+  --overlay: rgba(17, 29, 46, 0.36);
+
+  --status-planning: #566B85;
+  --status-developing: #1D5CA6;
+  --status-pending-test: #6E3FAF;
+  --status-pending-accept: #94600B;
+  --status-accepted: #167D76;
+  --status-released: #0B8068;
+  --status-branch: #7C6E63;
   --status-soft-alpha: 0.12;
+
+  /* 白底上全靠阴影分层：近距细影定边界，远距大扩散定高度 */
+  --shadow-1: 0 1px 2px rgba(23, 42, 66, 0.07),
+    0 10px 24px -18px rgba(23, 42, 66, 0.42);
+  --shadow-2: 0 2px 6px rgba(23, 42, 66, 0.08),
+    0 24px 48px -26px rgba(23, 42, 66, 0.5);
+  --shadow-pop: 0 36px 84px -32px rgba(23, 42, 66, 0.42),
+    0 0 0 1px rgba(27, 46, 74, 0.06);
+  --shadow-glow: 0 0 0 1px rgba(11, 128, 104, 0.3),
+    0 10px 26px -12px rgba(11, 128, 104, 0.45);
+  --shadow-btn: 0 1px 2px rgba(23, 42, 66, 0.09);
+  --shadow-btn-hover: 0 8px 20px -12px rgba(23, 42, 66, 0.34);
+
+  color-scheme: light;
 }

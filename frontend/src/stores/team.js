@@ -11,7 +11,6 @@ export const useTeamStore = defineStore('team', () => {
   const currentTeamId = ref(Number(localStorage.getItem(TEAM_KEY)) || 0)
   const myRole = ref('')
   const members = ref([])
-  const drawerOpen = ref(false)
   const loading = ref(false)
   // 每次切换团队自增；页面 watch 它统一重新加载，避免父子组件加载时序竞态
   const epoch = ref(0)
@@ -71,19 +70,6 @@ export const useTeamStore = defineStore('team', () => {
     }
   }
 
-  async function refreshMembers() {
-    if (!currentTeamId.value) return
-    members.value = await teamApi.members(currentTeamId.value)
-  }
-
-  function openDrawer() {
-    drawerOpen.value = true
-  }
-
-  function closeDrawer() {
-    drawerOpen.value = false
-  }
-
   return {
     ensureRole,
     teams,
@@ -92,13 +78,9 @@ export const useTeamStore = defineStore('team', () => {
     myRole,
     canManage,
     members,
-    drawerOpen,
     loading,
     epoch,
     loadTeams,
     switchTeam,
-    refreshMembers,
-    openDrawer,
-    closeDrawer,
   }
 })

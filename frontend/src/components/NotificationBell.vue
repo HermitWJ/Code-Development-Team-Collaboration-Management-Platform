@@ -55,7 +55,19 @@ onBeforeUnmount(() => {
       :aria-label="`通知，${store.unreadCount} 条未读`"
       @click.stop="toggle"
     >
-      <span class="bell__icon">🔔</span>
+      <svg
+        class="bell__icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+        <path d="M13.7 21a2 2 0 0 1-3.4 0" />
+      </svg>
       <span v-if="store.unreadCount" class="bell__badge">
         {{ store.unreadCount > 99 ? '99+' : store.unreadCount }}
       </span>
@@ -108,14 +120,20 @@ onBeforeUnmount(() => {
   border: 1px solid var(--line-base);
   border-radius: var(--radius-sm);
   background: transparent;
+  color: var(--ink-2);
   cursor: pointer;
+  transition: border-color var(--t-hover) var(--ease-standard),
+    color var(--t-hover) var(--ease-standard),
+    background-color var(--t-hover) var(--ease-standard);
 }
 .bell__btn:hover {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 .bell__icon {
-  font-size: 14px;
-  line-height: 1;
+  width: 15px;
+  height: 15px;
 }
 .bell__badge {
   position: absolute;
@@ -137,10 +155,14 @@ onBeforeUnmount(() => {
   top: calc(100% + 8px);
   right: 0;
   z-index: 30;
-  width: 320px;
-  border: 1px solid var(--line-base);
-  background: var(--bg-surface);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  width: 336px;
+  overflow: hidden;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-glass-strong);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-pop);
 }
 .bell__head {
   display: flex;
@@ -170,6 +192,7 @@ onBeforeUnmount(() => {
   background: var(--bg-sunken);
 }
 .bell__item.is-unread {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
   box-shadow: inset 2px 0 0 var(--accent);
 }
 .bell__item-top {

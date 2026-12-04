@@ -30,7 +30,7 @@ function createTeam() {
 <template>
   <div class="switcher">
     <button class="switcher__trigger" @click="open = !open" :aria-expanded="open">
-      <span class="u-label">团队</span>
+      <span class="u-label switcher__label">团队</span>
       <span class="switcher__name">{{ teamStore.currentTeam?.name || '选择团队' }}</span>
       <span class="switcher__slug u-mono">{{ teamStore.currentTeam?.slug || '—' }}</span>
       <span class="switcher__caret">⌄</span>
@@ -61,7 +61,7 @@ function createTeam() {
 }
 .switcher__trigger {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-3);
   border: 0;
   background: transparent;
@@ -72,6 +72,7 @@ function createTeam() {
   border-bottom: 1px solid var(--line-base);
   padding-bottom: 2px;
   font-size: var(--fs-body);
+  white-space: nowrap;
 }
 .switcher__trigger:hover .switcher__name {
   border-bottom-color: var(--ink);
@@ -85,14 +86,17 @@ function createTeam() {
 }
 .switcher__menu {
   position: absolute;
-  top: calc(var(--topbar-h) - 4px);
+  top: calc(var(--topbar-h) - 2px);
   left: 0;
   z-index: 30;
-  width: 260px;
-  background: var(--bg-surface);
-  border: 1px solid var(--line-base);
-  border-radius: var(--radius-sm);
-  padding: var(--space-3) 0;
+  width: 264px;
+  padding: var(--space-2);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-glass-strong);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-pop);
 }
 .switcher__menu-label {
   padding: 0 var(--space-4) var(--space-2);
@@ -102,16 +106,21 @@ function createTeam() {
   align-items: center;
   justify-content: space-between;
   width: 100%;
+  margin: 1px 0;
+  padding: var(--space-2) var(--space-3);
   border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
-  padding: var(--space-2) var(--space-4);
   text-align: left;
   font-size: var(--fs-body);
+  transition: background-color var(--t-fast) var(--ease-standard),
+    color var(--t-fast) var(--ease-standard);
 }
 .switcher__row:hover {
-  background: var(--bg-sunken);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
 .switcher__row.is-current {
+  background: var(--accent-grad-soft);
   box-shadow: inset 2px 0 0 var(--accent);
 }
 .switcher__row .u-mono {
@@ -131,5 +140,15 @@ function createTeam() {
 .switcher__create:hover {
   color: var(--ink);
   background: var(--bg-sunken);
+}
+@media (max-width: 1240px) {
+  .switcher__label {
+    display: none;
+  }
+}
+@media (max-width: 1040px) {
+  .switcher__slug {
+    display: none;
+  }
 }
 </style>
