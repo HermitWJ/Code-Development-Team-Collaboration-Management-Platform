@@ -1,0 +1,22 @@
+[Unit]
+Description=Collab Platform (Django + gunicorn)
+After=network.target mysql.service
+
+[Service]
+Type=simple
+User=www
+Group=www
+WorkingDirectory=/www/wwwroot/collab/backend
+EnvironmentFile=-/etc/collab/collab.env
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=/home/www
+ExecStart=/www/wwwroot/collab/backend/.venv/bin/gunicorn config.wsgi:application \
+    --bind 127.0.0.1:8000 --workers 3 --timeout 120 --access-logfile - --error-logfile -
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

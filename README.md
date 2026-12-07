@@ -4,6 +4,7 @@
 > 需求与架构依据：`docs/多人协作管理平台_需求架构设计_需求单管理页.md`（v1.3）
 > 评审域依据：`docs/多人协作管理平台_协作与代码评审域_功能设计.md`
 > AI CR 下钻：`docs/多人协作管理平台_AI代码评审AICR_范围与上下文设计.md`
+> 交付部署：`docs/多人协作管理平台_交付部署域_流水线与部署记录设计.md`
 > 视觉依据：`前端视觉设计调研与设计准则.md`（本地设计稿，按 .git/info/exclude 不入库）
 
 ## 方向声明
@@ -22,11 +23,11 @@
 
 | 层 | 内容 |
 | --- | --- |
-| 后端 | Django + DRF：团队域、需求单域、发号、状态机（含验收通过）、乐观锁、commit 标题模板、成员反查鉴权、统一错误码；**代码工程域**（仓库只读接入、迁出点、提交树、webhook 同步）；**协作与代码评审域**（变更集、评审轮次、行级意见与回复、双待办、发布门禁、自动建单、Git 合并检测、轻量 state 接口） |
-| 前端 | Vue 3 + Vite + Pinia + Vue Router：平台级导航、团队/项目切换、需求单页、分支提交树、代码提交与 diff；**代码评审工作台**（待我评审 / 待我处理、三页签详情、行内 SVG 评论、P0-P2、回复与解决、门禁与验收按钮） |
-| 可视化 | `StoryProgress.vue`：6 段迷你进度条 + 详情横向流程图；评审页球权提示、门禁清单、评审轮次 |
-| 数据 | 需求/团队/代码工程/评审域自建表 + Django 内置用户表；MySQL 8.0 为正式库，sqlite 为本地烟测分支 |
-| 辅助 | `seed_demo.py` 演示数据、`smoke_test.py` 端到端验收（38 组）、`.env.example` 变量清单、`docs/` 设计文档 |
+| 后端 | Django + DRF：团队域、需求单域、发号、状态机（含验收通过）、乐观锁、commit 标题模板、成员反查鉴权、统一错误码；**代码工程域**（仓库只读接入、迁出点、提交树、webhook 同步）；**协作与代码评审域**（变更集、评审轮次、行级意见与回复、双待办、发布门禁、自动建单、Git 合并检测、轻量 state 接口）；**交付部署域**（多云服务器接入、SSH 远程执行、流水线、串行锁、增量日志、失败回退、部署审计） |
+| 前端 | Vue 3 + Vite + Pinia + Vue Router：平台级导航、团队/项目切换、需求单页、分支提交树、代码提交与 diff；**代码评审工作台**（待我评审 / 待我处理、三页签详情、行内 SVG 评论、P0-P2、回复与解决、门禁与验收按钮）；**服务器配置**（云厂商引导、私钥/密码接入、连接测试与环境报告）；**流水线**（阶段编排、分支白名单、运行弹窗与实时控制台）；**部署记录**（筛选汇总、阶段时间线、增量日志、回退） |
+| 可视化 | `StoryProgress.vue`：6 段迷你进度条 + 详情横向流程图；评审页球权提示、门禁清单、评审轮次；流水线阶段条与实时日志控制台 |
+| 数据 | 需求/团队/代码工程/评审/交付部署域自建表 + Django 内置用户表；MySQL 8.0 为正式库，sqlite 为本地烟测分支 |
+| 辅助 | `seed_demo.py` 演示数据、`smoke_test.py` 端到端验收（76 组）、`.env.example` 变量清单、`deploy/` 多云部署引擎与 Skill、`docs/` 设计文档 |
 
 ```mermaid
 flowchart TB
@@ -44,6 +45,7 @@ flowchart TB
 | Django | `>=3.2.25,<5.0`，本机 3.2.25 |
 | DRF | `>=3.12,<3.16` |
 | 数据库驱动 | `PyMySQL>=1.1,<2.0`（纯 Python，Windows 无需编译 mysqlclient） |
+| SSH | `paramiko>=3.4,<4.0`（平台连接用户服务器；本地 demo 模式不需要） |
 | Node | 22（本机验证环境） |
 | Vue / Router / Pinia | `^3.4.21` / `^4.3.0` / `^2.1.7` |
 | Vite | `^5.2.8` |
@@ -65,10 +67,11 @@ backend/
   apps/stories/           Story / StoryTransition + 发号、状态机、commit 标题
   apps/code/              CodeBranch / SyncTask / ChangeSet / CodeReview / ReviewComment
                           git 只读操作、迁出点、webhook、评审服务与门禁
+  apps/delivery/          DeployServer / Pipeline / Deployment + 多云 SSH 执行器
 frontend/
   package.json  vite.config.js  index.html  .env.example
   src/config/menuConfig.js      平台导航唯一数据源（按能力域分组）
-  src/config/constants.js       展示用中文标签 + 六步状态主线 + P0-P2
+  src/config/constants.js       展示用中文标签 + 六步状态主线 + P0-P2 + 部署状态
   src/styles/                   tokens.css / base.css / components.css（深色设计系统）
   src/router / stores / api / utils
   src/layouts/AppShell.vue
@@ -79,7 +82,13 @@ frontend/
   src/views/code/               项目管理 / 分支查看 / 代码提交 / commit 详情
                                 / ReviewList / ReviewDetail
   src/views/code/components/    ReviewCommentCard.vue（行内评论卡片）
+  src/views/delivery/           EnvironmentList / PipelineList / DeploymentList
+  src/views/delivery/components ServerFormModal / ServerReportModal / RunPipelineModal
+                                / PipelineFormModal / DeployLog
   src/components/GitGraph.vue   分支提交树（手写 SVG 泳道图）
+deploy/                         服务器侧：初始化/部署引擎、Skill、systemd/Nginx 模板
+  skill/collab-deploy/          SKILL.md + scripts/install.sh + scripts/bootstrap.sh
+                                + scripts/deploy.sh + references/topology.md
 ```
 
 ## 设计文档
@@ -92,6 +101,8 @@ frontend/
 - `docs/多人协作管理平台_通知与协作触达_方案设计.md`
 - `docs/多人协作管理平台_实时通知渠道_方案评估.md`
 - `docs/多人协作管理平台_AI代码评审AICR_范围与上下文设计.md`
+- `docs/多人协作管理平台_交付部署域_流水线与部署记录设计.md`
+- `docs/多人协作管理平台_单服务器自举与部署实验指南.md`
 
 视觉调研稿 `前端视觉设计调研与设计准则.md` 属于本地个人设计材料，按 `.git/info/exclude` 不入库。
 
@@ -161,6 +172,13 @@ python manage.py runserver 127.0.0.1:8000
 | `STATIC_ROOT` | `backend/staticfiles` | `collectstatic` 的落点 |
 | `GIT_MIRROR_ROOT` | `backend/.git-mirrors` | 镜像仓库根目录，生产建议放大盘 |
 | `GIT_WEBHOOK_SECRET` | 空 | webhook 签名密钥；**不配则 webhook 一律拒绝**（安全默认） |
+| `DELIVERY_EXECUTOR` | `shell` | 部署执行器：`shell` 真跑命令（服务器）/ `demo` 只输出模拟日志（本地） |
+| `DELIVERY_WORKER` | `thread` | 执行位置：`thread` Web 线程（本地）/ `queue` 独立 worker（平台自部署必须） |
+| `DELIVERY_LOG_ROOT` | `backend/.deploy-logs` | 部署日志落盘目录，不入库 |
+| `DELIVERY_RUN_TIMEOUT` | `1800` | 单次部署整体时限（秒） |
+| `DELIVERY_SKILL_ROOT` | `deploy/skill/collab-deploy` | 平台侧部署 Skill 目录（下发脚本的源） |
+| `DELIVERY_MIRROR` | `cn` | 依赖源：`cn` 走清华 pip / npmmirror，`global` 用官方源 |
+| `DELIVERY_PIP_INDEX_URL` / `DELIVERY_NPM_REGISTRY` | 空 | 覆盖镜像地址；细粒度阶段会注入到目标服务器 |
 
 程序只读进程环境变量，不会自动加载 `.env` 文件；`.env.example` 只是清单。
 
@@ -188,6 +206,30 @@ python manage.py runserver 127.0.0.1:8000
 | `POST` | `/api/v1/teams/{id}/code/projects/inspect/` | 检查仓库连通性并列出远端分支 |
 | `POST` | `/api/v1/webhooks/git/{token}/` | Git push 事件入口（公开，靠 token + 签名鉴权） |
 
+交付部署域（前缀 `/api/v1/teams/{team_id}/delivery/`）：
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `providers/` | 云厂商 / 系统预设目录 |
+| `GET` | `bootstrap-script/` | 下载全新服务器初始化脚本（团队鉴权） |
+| `GET` | `install-script/` | 下载一键首次部署脚本（初始化 + 发布 + 建管理员） |
+| `GET` | `skill-package/` | 下载整个 Skill 包（zip，解压到 `~/.codebuddy/skills/`） |
+| `GET` / `POST` | `servers/` | 服务器列表（含统计）/ 添加（负责人/管理员） |
+| `GET` / `PATCH` / `DELETE` | `servers/{id}/` | 详情（含绑定流水线）/ 修改 / 删除（被占用时 409） |
+| `POST` | `servers/{id}/test/` | SSH 连接 + 环境探测，回写状态与 facts |
+| `POST` | `servers/{id}/bootstrap/` | 建目录 + 依赖检查（`install=true` 尝试安装基础依赖） |
+| `POST` | `servers/{id}/upload-skill/` | 通过 SFTP 下发部署脚本 |
+| `POST` | `servers/{id}/reset-fingerprint/` | 重装系统后清空主机指纹 |
+| `GET` / `POST` | `pipelines/` | 流水线列表（含统计/阶段模板）/ 新建（负责人/管理员） |
+| `GET` / `PATCH` / `DELETE` | `pipelines/{id}/` | 详情（含最近 5 次）/ 修改 / 删除 |
+| `POST` | `pipelines/{id}/run/` | 触发发布，202 返回部署记录 |
+| `GET` | `pipelines/{id}/branches/` | 分支候选（项目分支 + 白名单） |
+| `GET` | `deployments/` | 部署记录：状态/流水线/分支/操作人/时间范围 + 汇总 + 分页 |
+| `GET` | `deployments/{id}/` | 记录详情（阶段状态、退出码、错误） |
+| `GET` | `deployments/{id}/log/` | 增量日志（`offset` / `tail`） |
+| `POST` | `deployments/{id}/cancel/` | 取消（发起人或管理员） |
+| `POST` | `deployments/{id}/rollback/` | 回退生产分支（生成新记录） |
+
 认证头：`Authorization: Token <token>`。URL 里的 `team_id` 只是查询线索，服务端一律用登录态反查 `team_member`，查不到返回 `403 NOT_TEAM_MEMBER`。
 
 **commit 标题格式已定稿**：`{type}: {title} --story={no_seq}`，例如 `feat: 支持导出月报 --story=1024`。模板只在后端 `apps/stories/commit_title.py` 一处，接口返回 `commit_title` 成品，前端只负责复制到剪贴板——平台不会自动创建 commit、也不校验你是否用了这个标题。但代码工程域会**只读接入**远程仓库：记录 commit 的标题、作者、时间、增删行数与父提交关系，用来画分支提交树；diff 实时从镜像仓库取，**不入库**。
@@ -214,8 +256,8 @@ python manage.py runserver 127.0.0.1:8000
 | --- | --- |
 | `python manage.py check` | 0 issues |
 | `python manage.py makemigrations --check` + `migrate` | 无待生成迁移；7 个 app 建表成功 |
-| `python smoke_test.py` | 38 组全通过：发号、状态机、验收两步、评审角色、门禁、双待办、通知、分支同步、webhook 验签等 |
-| `npm run build` | 成功，105 modules，JS 约 281 KB / CSS 约 90 KB |
+| `python smoke_test.py` | 81 组全通过：发号、状态机、验收两步、评审角色、门禁、双待办、通知、分支同步、webhook 验签、流水线白名单/串行/增量日志/失败回退、服务器凭据与绑定等 |
+| `npm run build` | 成功，132 modules，JS 约 420 KB / CSS 约 186 KB |
 | 浏览器实拍 | 需求单六步进度、分支树、代码评审三页签、行内评论、待我评审 / 待我处理、验收按钮均正常；控制台 0 个 error |
 
 评审域还额外处理了三类易错点：变更集按「需求单 + 分支」复用但不会串单；评论不再触发 diff 重算；合并状态由 Git 自动检测，不参与评审门禁。
@@ -228,7 +270,7 @@ python manage.py runserver 127.0.0.1:8000
 | --- | --- |
 | 项目管理 | 需求单（已实现）、迭代（待开放）、缺陷（待开放） |
 | 代码工程 | 项目管理（已实现）、需求单分支（已实现）、代码提交（已实现）、代码评审（已实现） |
-| 交付部署 | 流水线、部署记录、环境配置（均待开放） |
+| 交付部署 | 服务器配置（已实现）、流水线（已实现）、部署记录（已实现） |
 | 洞察 | 数据报表（待开放） |
 
 加一个功能只需三步：
@@ -271,6 +313,52 @@ python manage.py code_sync_worker --once   # 排障：只跑一轮
 ```
 
 凭证只放环境变量（只读 Deploy Key、`GIT_WEBHOOK_SECRET`），不入库、不下发前端。完整设计见 `docs/多人协作管理平台_代码工程域_仓库同步与分支树设计.md`。
+
+## 多云交付部署：服务器、流水线与部署记录
+
+每个团队用自己的云主机：先在「服务器配置」里选厂商、填地址与凭据（加密落库、只回显掩码），
+测试连接后平台会自动识别发行版、包管理器、init 系统与依赖；再建流水线，把发布阶段发到这台机器上。
+
+```mermaid
+flowchart LR
+    A["服务器配置<br/>选厂商 + 凭据"] --> B["测试连接<br/>记录主机指纹"]
+    B --> C["初始化检查<br/>装依赖 / 下发脚本"]
+    C --> D["流水线绑定服务器"]
+    D --> E["选分支（白名单）"]
+    E --> F["SSH 阶段串行执行"]
+    F --> G["实时日志"]
+    G --> H{"成功？"}
+    H -->|是| I["记录成功 + 提交号"]
+    H -->|否| J["自动回退生产分支"]
+```
+
+| 能力 | 做法 |
+| --- | --- |
+| 多云服务器 | 服务器是团队级资源：厂商预设（腾讯云/阿里云/华为云/AWS/Azure/GCP/自建）、SSH 私钥或密码、加密落库 |
+| 新机初始化 | `bootstrap.sh` 一次完成依赖、Node、部署用户、目录、代码、venv、Nginx、systemd、配置文件；幂等可重跑 |
+| 连接与探测 | 平台用 paramiko 主动 SSH（服务器无需开入站端口）；首次记录主机指纹，之后不一致拒绝 |
+| 初始化 | 创建目录、探测发行版/包管理器/依赖；缺依赖给出对应安装命令，可 `sudo -n` 自动装 git/python3/nginx |
+| 下发脚本 | 通过 SFTP 把 `deploy/skill/collab-deploy` 推到服务器，流水线阶段直接调用 |
+| 阶段编排 | `stages` 存命令模板，支持 `{branch}` `{script}` `{work_dir}` 占位；`shell` 与 `http` 两种阶段 |
+| 分支白名单 | 字符集校验（挡 `..`、首尾斜杠）+ 精确列表 + 通配符，服务端二次校验 |
+| 串行 | 团队级行锁，同一时刻只允许一条流水线运行，第二个请求返回 `409` |
+| 自部署 | `DELIVERY_WORKER=queue`：Web 只建任务，独立 `collab-web-worker` 领取执行；发布平台后端重启 Web 不会杀掉执行进程 |
+| 实时日志 | 远程/本机输出逐行写文件，前端按 `offset` 每 900ms 增量拉取 |
+| 失败回退 | 非生产分支失败自动发一条 `rollback` 记录，回到 `production_branch`；`rollback_of` 防递归 |
+| 审计 | 操作人、触发方式、分支、提交、执行服务器、每阶段耗时/退出码、错误信息全部落库 |
+| 权限 | 查看/触发：团队成员；增删改服务器与流水线、测试/初始化/下发脚本：负责人/管理员；命令只来自服务端配置 |
+
+**本地演示**（Windows 不用装服务器依赖）：`DELIVERY_EXECUTOR=demo python manage.py runserver`，
+运行时只输出模拟日志；种子数据已含 2 台服务器占位、3 条流水线与 9 条历史记录。
+
+**服务器对接**：新机器用平台「接入指引」下载的 `install.sh` 一条命令完成
+「初始化 + 首次发布 + 建管理员 + 启动服务」；也提供只初始化环境的 `bootstrap.sh`。
+如果服务器上装了 CodeBuddy，把 Skill 包解压到 `~/.codebuddy/skills/`，直接对它说
+「用 collab-deploy 把协作平台装到这台机器上」，Agent 会执行 `install.sh --yes` 并汇报结果。
+之后流水线阶段写成 `bash {script} backend --branch {branch}` 即可。脚本用 `doctor` 自动识别
+Ubuntu/Debian、RHEL 系、Alpine、Amazon Linux 与 systemd/openrc/supervisor，
+负责快照、拉取、安装、构建、迁移前备份、重启与健康检查，失败按快照还原。
+安装与排错见 `deploy/README.md` 和 `deploy/skill/collab-deploy/SKILL.md`。
 
 ## 本地生成物与仓库
 

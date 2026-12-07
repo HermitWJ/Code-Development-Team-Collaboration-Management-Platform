@@ -97,6 +97,7 @@ INSTALLED_APPS = [
     "apps.teams",
     "apps.stories",
     "apps.code",
+    "apps.delivery",
     "apps.ai_review",
     "apps.agents",
     "apps.notifications",
@@ -245,3 +246,32 @@ AI_REVIEW_TEMPERATURE = float(os.environ.get("AI_REVIEW_TEMPERATURE", "0.2"))
 # 生产必须配绝对地址（如 https://collab.example.com/api/v1/mcp/），
 # 否则外部平台拿到的相对路径无法访问。
 AGENT_MCP_PUBLIC_URL = os.environ.get("AGENT_MCP_PUBLIC_URL", "")
+
+# ---------------------------------------------------------------------------
+# 交付部署域
+# 执行器：shell=真跑阶段命令（服务器）；demo=只输出模拟日志（本地 Windows / 烟测）
+# ---------------------------------------------------------------------------
+DELIVERY_EXECUTOR = os.environ.get("DELIVERY_EXECUTOR", "shell").lower()
+# 部署任务执行位置：thread=Web 进程内线程（本地）；queue=独立 worker 轮询
+# 平台部署自身时必须用 queue，否则重启 Web 会把执行线程一起杀掉
+DELIVERY_WORKER = os.environ.get("DELIVERY_WORKER", "thread").lower()
+# 部署日志落盘目录；默认在 backend/.deploy-logs，不提交仓库
+DELIVERY_LOG_ROOT = os.environ.get("DELIVERY_LOG_ROOT") or str(
+    BASE_DIR / ".deploy-logs"
+)
+# 单次部署整体时限（秒），超过即标记超时
+DELIVERY_RUN_TIMEOUT = int(os.environ.get("DELIVERY_RUN_TIMEOUT", "1800"))
+# 平台自带的部署 Skill 目录；为空时用仓库根的 deploy/skill/collab-deploy
+DELIVERY_SKILL_ROOT = os.environ.get("DELIVERY_SKILL_ROOT", "") or str(
+    BASE_DIR.parent / "deploy" / "skill" / "collab-deploy"
+)
+# 依赖源：cn=国内镜像（默认），global=官方源；细粒度阶段也会注入这两个变量
+DELIVERY_MIRROR = os.environ.get("DELIVERY_MIRROR", "cn").lower()
+DELIVERY_PIP_INDEX_URL = os.environ.get("DELIVERY_PIP_INDEX_URL") or (
+    "https://pypi.tuna.tsinghua.edu.cn/simple"
+    if DELIVERY_MIRROR == "cn"
+    else ""
+)
+DELIVERY_NPM_REGISTRY = os.environ.get("DELIVERY_NPM_REGISTRY") or (
+    "https://registry.npmmirror.com" if DELIVERY_MIRROR == "cn" else ""
+)

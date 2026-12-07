@@ -1,0 +1,18 @@
+[Unit]
+Description=Collab Deploy Worker
+After=network.target mysql.service
+
+[Service]
+Type=simple
+User=collab
+Group=collab
+WorkingDirectory=/www/wwwroot/collab/backend
+EnvironmentFile=-/etc/collab/collab.env
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=/home/collab
+ExecStart=/www/wwwroot/collab/backend/.venv/bin/python manage.py run_deploy_worker --interval 2
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
