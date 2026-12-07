@@ -15,6 +15,7 @@ EVENT_CHANGE_SET_REVIEWED = "change_set_reviewed"
 EVENT_AI_REVIEW_DONE = "ai_review_done"
 EVENT_STORY_BLOCKED = "story_blocked"
 EVENT_CI_FAILED = "ci_failed"
+EVENT_DEPLOY_FAILED = "deploy_failed"
 
 EVENT_LABELS = {
     EVENT_STORY_ASSIGNED: "需求指派",
@@ -26,6 +27,7 @@ EVENT_LABELS = {
     EVENT_AI_REVIEW_DONE: "AI 评审完成",
     EVENT_STORY_BLOCKED: "需求被卡住",
     EVENT_CI_FAILED: "CI 失败",
+    EVENT_DEPLOY_FAILED: "部署失败",
 }
 
 # 只有这些事件值得推到外部通道（钉钉），其余只进站内
@@ -34,6 +36,7 @@ HIGH_PRIORITY_EVENTS = {
     EVENT_COMMENT_MENTION,
     EVENT_CHANGE_SET_ASSIGNED,
     EVENT_CI_FAILED,
+    EVENT_DEPLOY_FAILED,
 }
 
 EVENT_PRIORITIES = {
@@ -41,6 +44,7 @@ EVENT_PRIORITIES = {
     EVENT_COMMENT_MENTION: "high",
     EVENT_CHANGE_SET_ASSIGNED: "high",
     EVENT_CI_FAILED: "high",
+    EVENT_DEPLOY_FAILED: "high",
     EVENT_STORY_STATUS_CHANGED: "normal",
     EVENT_COMMENT_REPLY: "normal",
     EVENT_CHANGE_SET_REVIEWED: "normal",

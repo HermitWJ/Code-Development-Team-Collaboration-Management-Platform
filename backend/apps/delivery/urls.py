@@ -1,0 +1,109 @@
+from django.urls import path
+
+from apps.delivery.views import (
+    DeliveryBootstrapScriptView,
+    DeliveryInstallScriptView,
+    DeliveryProviderCatalogView,
+    DeliverySkillPackageView,
+    DeployServerBootstrapView,
+    DeployServerDetailView,
+    DeployServerListCreateView,
+    DeployServerResetFingerprintView,
+    DeployServerTestView,
+    DeployServerUploadSkillView,
+    DeploymentCancelView,
+    DeploymentDetailView,
+    DeploymentListView,
+    DeploymentLogView,
+    DeploymentRollbackView,
+    PipelineBranchOptionsView,
+    PipelineDetailView,
+    PipelineListCreateView,
+    PipelineRunView,
+)
+
+urlpatterns = [
+    path(
+        "providers/",
+        DeliveryProviderCatalogView.as_view(),
+        name="delivery-providers",
+    ),
+    path(
+        "bootstrap-script/",
+        DeliveryBootstrapScriptView.as_view(),
+        name="delivery-bootstrap-script",
+    ),
+    path(
+        "install-script/",
+        DeliveryInstallScriptView.as_view(),
+        name="delivery-install-script",
+    ),
+    path(
+        "skill-package/",
+        DeliverySkillPackageView.as_view(),
+        name="delivery-skill-package",
+    ),
+    path("servers/", DeployServerListCreateView.as_view(), name="server-list"),
+    path(
+        "servers/<int:server_id>/",
+        DeployServerDetailView.as_view(),
+        name="server-detail",
+    ),
+    path(
+        "servers/<int:server_id>/test/",
+        DeployServerTestView.as_view(),
+        name="server-test",
+    ),
+    path(
+        "servers/<int:server_id>/bootstrap/",
+        DeployServerBootstrapView.as_view(),
+        name="server-bootstrap",
+    ),
+    path(
+        "servers/<int:server_id>/upload-skill/",
+        DeployServerUploadSkillView.as_view(),
+        name="server-upload-skill",
+    ),
+    path(
+        "servers/<int:server_id>/reset-fingerprint/",
+        DeployServerResetFingerprintView.as_view(),
+        name="server-reset-fingerprint",
+    ),
+    path("pipelines/", PipelineListCreateView.as_view(), name="pipeline-list"),
+    path(
+        "pipelines/<int:pipeline_id>/",
+        PipelineDetailView.as_view(),
+        name="pipeline-detail",
+    ),
+    path(
+        "pipelines/<int:pipeline_id>/run/",
+        PipelineRunView.as_view(),
+        name="pipeline-run",
+    ),
+    path(
+        "pipelines/<int:pipeline_id>/branches/",
+        PipelineBranchOptionsView.as_view(),
+        name="pipeline-branches",
+    ),
+    path("deployments/", DeploymentListView.as_view(), name="deployment-list"),
+    path(
+        "deployments/<int:deployment_id>/",
+        DeploymentDetailView.as_view(),
+        name="deployment-detail",
+    ),
+    path(
+        "deployments/<int:deployment_id>/log/",
+        DeploymentLogView.as_view(),
+        name="deployment-log",
+    ),
+    path(
+        "deployments/<int:deployment_id>/cancel/",
+        DeploymentCancelView.as_view(),
+        name="deployment-cancel",
+    ),
+    path(
+        "deployments/<int:deployment_id>/rollback/",
+        DeploymentRollbackView.as_view(),
+        name="deployment-rollback",
+    ),
+]

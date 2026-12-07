@@ -44,6 +44,11 @@ urlpatterns = [
         BranchSyncView.as_view(),
         name="branch-sync",
     ),
+    # 交付部署：流水线、部署记录、增量日志、回退
+    path(
+        "api/v1/teams/<int:team_id>/delivery/",
+        include("apps.delivery.urls"),
+    ),
     path("api/v1/teams/", include("apps.teams.urls")),
     # 站内通知：个人级，不按团队隔离
     path("api/v1/notifications/", include("apps.notifications.urls")),

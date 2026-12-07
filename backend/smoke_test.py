@@ -31,6 +31,19 @@ if (
         pass
     os.environ["SQLITE_DB_PATH"] = str(_SMOKE_DB)
 
+# 交付部署：本地不执行真实命令，日志落到独立目录，避免污染开发环境
+os.environ.setdefault("DELIVERY_EXECUTOR", "demo")
+if _SMOKE_DB is not None:
+    _SMOKE_LOG_DIR = _SMOKE_DB.parent / "db.smoke.deploy-logs"
+    os.environ.setdefault("DELIVERY_LOG_ROOT", str(_SMOKE_LOG_DIR))
+    try:
+        import shutil as _shutil
+
+        if _SMOKE_LOG_DIR.exists():
+            _shutil.rmtree(_SMOKE_LOG_DIR)
+    except OSError:
+        pass
+
 import django
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
@@ -145,6 +158,21 @@ def wait_run(run_id, timeout=30):
             return run
         _time.sleep(0.3)
     raise AssertionError(f"run {run_id} 超时未结束")
+
+
+def wait_deployment(deployment_id, timeout=30):
+    """等一次部署跑完（执行器在后台线程）。"""
+    import time as _time
+
+    from apps.delivery.models import Deployment
+
+    deadline = _time.time() + timeout
+    while _time.time() < deadline:
+        deployment = Deployment.objects.get(id=deployment_id)
+        if deployment.status not in Deployment.ACTIVE_STATUSES:
+            return deployment
+        _time.sleep(0.1)
+    raise AssertionError(f"deployment {deployment_id} 超时未结束")
 
 
 def main():
@@ -1874,6 +1902,274 @@ class TeamProbeSerializer(serializers.ModelSerializer):
     assert response.status_code == 204, (response.status_code, response.data)
     Project.objects.filter(team=team, slug="GATE").delete()
     Project.objects.filter(team=team, slug="AI-REVIEW").delete()
+
+    # ------------------------------------------------------------------ #
+    # 交付部署域：流水线配置、分支白名单、串行执行、增量日志、失败回退
+    # ------------------------------------------------------------------ #
+    from apps.delivery.models import DeployServer, Deployment, Pipeline
+
+    delivery = f"/api/v1/teams/{team_id}/delivery/"
+    Pipeline.objects.filter(team=team, name__startswith="SMOKE").delete()
+    api_project = Project.objects.get(team=team, slug="STAR-API")
+
+    pipeline_payload = {
+        "name": "SMOKE-部署流水线",
+        "environment": "staging",
+        "project": api_project.id,
+        "description": "烟测：不执行真实命令",
+        "work_dir": "/tmp/smoke-collab",
+        "default_branch": "main",
+        "production_branch": "main",
+        "allowed_branches": ["main", "feature"],
+        "allowed_branch_glob": ["feature/*"],
+        "stages": [
+            {"key": "pull", "name": "拉取代码", "type": "shell", "command": "git pull"},
+            {"key": "health", "name": "健康检查", "type": "shell", "command": "echo ok"},
+        ],
+    }
+    response = lisi.post(delivery + "pipelines/", pipeline_payload, format="json")
+    assert response.status_code == 403, (response.status_code, response.data)
+    checks.append("交付部署：普通成员不能创建流水线")
+
+    response = zhangsan.post(delivery + "pipelines/", pipeline_payload, format="json")
+    assert response.status_code == 201, (response.status_code, response.data)
+    pipeline_id = response.data["id"]
+    assert response.data["environment_label"] == "预发环境", response.data
+    assert len(response.data["stages"]) == 2
+    checks.append("交付部署：创建流水线并回显阶段与中文环境标签")
+
+    response = zhangsan.post(
+        f"{delivery}pipelines/{pipeline_id}/run/",
+        {"branch": "release/../../etc"},
+        format="json",
+    )
+    assert response.status_code == 400 and response.data["code"] == "INVALID_BRANCH"
+    response = zhangsan.post(
+        f"{delivery}pipelines/{pipeline_id}/run/",
+        {"branch": "release/1.0"},
+        format="json",
+    )
+    assert response.status_code == 403 and response.data["code"] == "BRANCH_NOT_ALLOWED"
+    checks.append("交付部署：分支先过字符集校验，再过白名单")
+
+    response = lisi.post(
+        f"{delivery}pipelines/{pipeline_id}/run/",
+        {"branch": "feature/star-1024", "note": "烟测发布"},
+        format="json",
+    )
+    assert response.status_code == 202, (response.status_code, response.data)
+    deployment_id = response.data["id"]
+    deployment = wait_deployment(deployment_id)
+    assert deployment.status == Deployment.STATUS_SUCCESS, deployment.status
+    assert deployment.operator_name == "李四", deployment.operator_name
+    assert [row["status"] for row in deployment.stage_states] == ["success", "success"]
+    checks.append("交付部署：成员可发布白名单内分支，阶段全部落库")
+
+    response = zhangsan.get(f"{delivery}deployments/{deployment_id}/log/")
+    assert response.status_code == 200 and response.data["lines"], response.data
+    offset = response.data["next_offset"]
+    response = zhangsan.get(
+        f"{delivery}deployments/{deployment_id}/log/", {"offset": offset}
+    )
+    assert response.data["offset"] == offset and response.data["lines"] == []
+    checks.append("交付部署：日志按 offset 增量读取，不重复传输")
+
+    response = zhangsan.get(delivery + "deployments/", {"pipeline_id": pipeline_id})
+    assert response.status_code == 200, response.data
+    assert response.data["count"] == 1, response.data["count"]
+    assert response.data["summary"]["success"] == 1, response.data["summary"]
+    assert response.data["results"][0]["stage_summary"]["done"] == 2
+    checks.append("交付部署：记录列表带筛选汇总与阶段进度")
+
+    busy = Deployment.objects.create(
+        team=team,
+        pipeline_id=pipeline_id,
+        pipeline_name="SMOKE-占位任务",
+        branch="main",
+        status=Deployment.STATUS_RUNNING,
+        operator_name="smoke",
+    )
+    response = zhangsan.post(
+        f"{delivery}pipelines/{pipeline_id}/run/", {"branch": "main"}, format="json"
+    )
+    assert response.status_code == 409 and response.data["code"] == "DEPLOY_BUSY"
+    busy.delete()
+    response = zhangsan.post(f"{delivery}deployments/{deployment_id}/cancel/")
+    assert response.status_code == 400 and response.data["code"] == "NOT_RUNNING"
+    checks.append("交付部署：同一团队串行，已结束任务不能取消")
+
+    # 失败自动回退：发布 feature 分支失败后应自动再发一条 main 的回退记录
+    fail_payload = dict(pipeline_payload)
+    fail_payload["name"] = "SMOKE-失败流水线"
+    fail_payload["stages"] = [
+        {
+            "key": "build",
+            "name": "构建",
+            "type": "shell",
+            "command": "demo-fail-if-not-prod",
+        }
+    ]
+    fail_payload["auto_rollback"] = True
+    response = zhangsan.post(delivery + "pipelines/", fail_payload, format="json")
+    assert response.status_code == 201, response.data
+    fail_pipeline_id = response.data["id"]
+    response = zhangsan.post(
+        f"{delivery}pipelines/{fail_pipeline_id}/run/",
+        {"branch": "feature/star-1025"},
+        format="json",
+    )
+    assert response.status_code == 202, response.data
+    failed = wait_deployment(response.data["id"])
+    assert failed.status == Deployment.STATUS_FAILED, failed.status
+    rollback = None
+    for _ in range(200):
+        rollback = Deployment.objects.filter(rollback_of=failed).first()
+        if rollback and rollback.status not in Deployment.ACTIVE_STATUSES:
+            break
+        import time as _time
+
+        _time.sleep(0.1)
+    assert rollback is not None, "失败后未自动发起回退"
+    assert rollback.branch == "main", rollback.branch
+    assert rollback.status == Deployment.STATUS_SUCCESS, rollback.status
+    checks.append("交付部署：联调分支失败自动回退生产分支并留痕")
+
+    response = zhangsan.post(f"{delivery}deployments/{rollback.id}/rollback/")
+    assert response.status_code == 400 and response.data["code"] == "ALREADY_STABLE"
+    outsiders = get_user_model().objects.create_user(
+        username="smoke-outsider", password=DEMO_PASSWORD
+    )
+    try:
+        response = login("smoke-outsider").get(delivery + "pipelines/")
+        assert response.status_code == 403, (response.status_code, response.data)
+    finally:
+        outsiders.delete()
+    checks.append("交付部署：非团队成员不可见，回退记录不可重复回退")
+
+    # ------------------------------------------------------------------ #
+    # 服务器配置：云厂商预设、凭据只进不出、绑定校验、连接失败留痕
+    # ------------------------------------------------------------------ #
+    server_payload = {
+        "name": "SMOKE-服务器",
+        "provider": "tencent",
+        "region": "ap-guangzhou",
+        "host": "127.0.0.1",
+        "ssh_port": 1,
+        "ssh_user": "root",
+        "auth_type": "password",
+        "credential": "not-a-real-password",
+        "work_root": "/tmp/smoke-collab",
+        "web_root": "/tmp/smoke-collab-web",
+        "deploy_dir": "/tmp/smoke-deploy",
+        "repo_url": "https://github.com/example/smoke.git",
+        "repo_branch": "main",
+        "service_name": "collab-web",
+    }
+    response = lisi.post(delivery + "servers/", server_payload, format="json")
+    assert response.status_code == 403, (response.status_code, response.data)
+    response = zhangsan.post(delivery + "servers/", server_payload, format="json")
+    assert response.status_code == 201, (response.status_code, response.data)
+    server_id = response.data["id"]
+    assert "credential" not in response.data, response.data
+    assert response.data["has_credential"] is True
+    assert response.data["repo_url"] == "https://github.com/example/smoke.git"
+    assert response.data["onboarding"]["total"] == 6, response.data["onboarding"]
+    assert response.data["onboarding"]["done"] == 1, response.data["onboarding"]
+    checks.append("服务器配置：成员不可新增，凭据只进不出")
+
+    response = zhangsan.get(delivery + "providers/")
+    assert response.status_code == 200, response.data
+    assert len(response.data["providers"]) >= 8, len(response.data["providers"])
+    checks.append("服务器配置：云厂商与系统预设目录可读")
+
+    response = zhangsan.get(delivery + "bootstrap-script/")
+    assert response.status_code == 200, response.status_code
+    assert response.content.startswith(b"#!/usr/bin/env bash"), response.content[:20]
+    assert "bootstrap.sh" in response.headers.get("Content-Disposition", "")
+    checks.append("服务器配置：初始化脚本可按团队下载")
+
+    response = zhangsan.get(delivery + "install-script/")
+    assert response.status_code == 200, response.status_code
+    assert response.content.startswith(b"#!/usr/bin/env bash"), response.content[:20]
+    assert "install.sh" in response.headers.get("Content-Disposition", "")
+    checks.append("服务器配置：一键首次部署脚本可按团队下载")
+
+    import io as _pkg_io
+    import zipfile as _zipfile
+
+    response = zhangsan.get(delivery + "skill-package/")
+    assert response.status_code == 200, response.status_code
+    assert response["Content-Type"] == "application/zip"
+    with _zipfile.ZipFile(_pkg_io.BytesIO(response.content)) as pkg:
+        names = pkg.namelist()
+    assert any(name.endswith("SKILL.md") for name in names), names[:5]
+    assert any(name.endswith("install.sh") for name in names), names[:5]
+    checks.append("服务器配置：Skill 包可整体下载")
+
+    response = zhangsan.post(
+        f"{delivery}servers/{server_id}/test/", {}, format="json"
+    )
+    assert response.status_code == 400, (response.status_code, response.data)
+    assert response.data["code"] == "SERVER_UNREACHABLE", response.data
+    assert DeployServer.objects.get(id=server_id).status == "offline"
+    checks.append("服务器配置：连接失败返回明确错误并标记离线")
+
+    remote_payload = dict(pipeline_payload)
+    remote_payload["name"] = "SMOKE-远程流水线"
+    remote_payload["server"] = server_id
+    response = zhangsan.post(delivery + "pipelines/", remote_payload, format="json")
+    assert response.status_code == 201, response.data
+    assert response.data["server"] == server_id, response.data
+    assert response.data["server_name"] == "SMOKE-服务器", response.data
+    remote_pipeline_id = response.data["id"]
+
+    response = zhangsan.delete(f"{delivery}servers/{server_id}/")
+    assert response.status_code == 409, (response.status_code, response.data)
+    assert response.data["code"] == "SERVER_IN_USE", response.data
+    zhangsan.delete(f"{delivery}pipelines/{remote_pipeline_id}/")
+    response = zhangsan.delete(f"{delivery}servers/{server_id}/")
+    assert response.status_code == 204, (response.status_code, response.data)
+    checks.append("服务器配置：流水线绑定后可识别，占用中拒绝删除")
+
+    # 一键首次部署的最后一步：创建管理员与默认团队
+    import io as _io
+
+    from django.core.management import call_command
+
+    call_command(
+        "bootstrap_platform",
+        username="smoke-bootstrap",
+        password="SmokePass123",
+        team_name="Smoke Bootstrap Team",
+        team_slug="SMK9",
+        stdout=_io.StringIO(),
+    )
+    bootstrap_user = get_user_model().objects.get(username="smoke-bootstrap")
+    assert bootstrap_user.is_superuser and bootstrap_user.is_staff
+    bootstrap_team = Team.objects.get(slug="SMK9")
+    assert bootstrap_team.owner_id == bootstrap_user.id
+    assert TeamMember.objects.filter(
+        team=bootstrap_team,
+        user=bootstrap_user,
+        role=TeamMember.ROLE_OWNER,
+    ).exists()
+    call_command(
+        "setup_self_pipelines",
+        team_slug="SMK9",
+        backend_dir="/tmp/collab/backend",
+        frontend_dir="/tmp/collab/frontend",
+        script="/tmp/deploy.sh",
+        branch="main",
+        stdout=_io.StringIO(),
+    )
+    assert Pipeline.objects.filter(team=bootstrap_team).count() == 2
+    bootstrap_team.delete()
+    bootstrap_user.delete()
+    checks.append("首次部署：管理员与默认团队初始化命令")
+    checks.append("首次部署：自动创建后端/前端自部署流水线")
+
+    Pipeline.objects.filter(team=team, name__startswith="SMOKE").delete()
+    Deployment.objects.filter(team=team, pipeline__isnull=True).delete()
 
     print(f"演示库已重置并跑通 {len(checks)} 组检查：")
     for index, name in enumerate(checks, 1):

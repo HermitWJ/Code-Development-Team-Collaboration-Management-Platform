@@ -13,6 +13,9 @@ import CommitList from '../views/code/CommitList.vue'
 import ProjectList from '../views/code/ProjectList.vue'
 import ReviewDetail from '../views/code/ReviewDetail.vue'
 import ReviewList from '../views/code/ReviewList.vue'
+import DeploymentList from '../views/delivery/DeploymentList.vue'
+import EnvironmentList from '../views/delivery/EnvironmentList.vue'
+import PipelineList from '../views/delivery/PipelineList.vue'
 import StoryManage from '../views/story/StoryManage.vue'
 
 const routes = [
@@ -92,6 +95,21 @@ const routes = [
         path: 'teams/:teamId/reviews/:changeSetId',
         name: 'code-review-detail',
         component: ReviewDetail,
+      },
+      {
+        path: 'teams/:teamId/pipelines',
+        name: 'pipelines',
+        component: PipelineList,
+      },
+      {
+        path: 'teams/:teamId/environments',
+        name: 'environments',
+        component: EnvironmentList,
+      },
+      {
+        path: 'teams/:teamId/deployments',
+        name: 'deployments',
+        component: DeploymentList,
       },
     ],
   },

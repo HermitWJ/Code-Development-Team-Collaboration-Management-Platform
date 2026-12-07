@@ -22,6 +22,8 @@ backend/*.sqlite3*
 backend/staticfiles/
 backend/media/
 backend/.git-mirrors/
+backend/.deploy-logs/
+backend/db.smoke.deploy-logs/
 
 # 本地私有配置（仓库只保留 *.example / *.example.* 模板）
 .env

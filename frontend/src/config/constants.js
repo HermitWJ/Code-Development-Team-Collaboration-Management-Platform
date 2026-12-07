@@ -153,3 +153,39 @@ export function formatTime(iso) {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   })
 }
+
+// 交付部署：状态标签与耗时展示集中在这里，页面不再各写一份
+export const DEPLOY_STATUS_LABELS = {
+  queued: '排队中',
+  running: '部署中',
+  success: '成功',
+  failed: '失败',
+  canceled: '已取消',
+  timeout: '超时',
+}
+
+export const DEPLOY_STATUS_TONES = {
+  queued: 'planning',
+  running: 'developing',
+  success: 'released',
+  failed: 'failed',
+  canceled: 'canceled',
+  timeout: 'failed',
+}
+
+export const DEPLOY_ENV_LABELS = {
+  production: '生产',
+  staging: '预发',
+  test: '测试',
+}
+
+export function formatDuration(ms) {
+  const value = Number(ms) || 0
+  if (!value) return '—'
+  if (value < 1000) return `${value} ms`
+  const seconds = value / 1000
+  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)} s`
+  const minutes = Math.floor(seconds / 60)
+  const rest = Math.round(seconds % 60)
+  return rest ? `${minutes}m ${rest}s` : `${minutes}m`
+}

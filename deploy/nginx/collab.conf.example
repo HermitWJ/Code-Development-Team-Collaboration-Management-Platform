@@ -1,0 +1,38 @@
+server {
+    listen 80;
+    server_name collab.example.com;
+
+    root /www/wwwroot/collab-web;
+    index index.html;
+
+    client_max_body_size 20m;
+
+    # 前端：Vue Router history 模式回退到 index.html
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # 后端：Django REST
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 180s;
+    }
+
+    # Django 静态文件与用户上传
+    location /static/ {
+        alias /www/wwwroot/collab/backend/staticfiles/;
+        expires 7d;
+    }
+
+    location /media/ {
+        alias /www/wwwroot/collab/backend/media/;
+        expires 7d;
+    }
+
+    access_log /www/wwwlogs/collab.access.log;
+    error_log  /www/wwwlogs/collab.error.log;
+}

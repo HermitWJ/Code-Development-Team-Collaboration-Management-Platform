@@ -401,6 +401,19 @@
   --tone-color: var(--status-branch);
   border-style: dashed;
 }
+/* 交付部署：失败/取消/排队三种新语义，沿用同一套状态标签 */
+.status-chip[data-tone="failed"],
+.status-mark[data-tone="failed"] {
+  --tone-color: var(--signal-error);
+}
+.status-chip[data-tone="canceled"],
+.status-mark[data-tone="canceled"] {
+  --tone-color: var(--status-branch);
+}
+.status-chip[data-tone="queued"],
+.status-mark[data-tone="queued"] {
+  --tone-color: var(--status-planning);
+}
 .status-chip--released {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--tone-color) 30%, transparent) inset,
     0 4px 14px -8px var(--tone-color);

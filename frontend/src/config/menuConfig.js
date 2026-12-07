@@ -16,9 +16,9 @@ export default [
 
   { key: 'agents', title: '智能体平台', path: 'agents', group: '智能能力', enabled: true },
 
-  { key: 'pipeline', title: '流水线', path: 'pipelines', group: '交付部署', enabled: false },
-  { key: 'deploy', title: '部署记录', path: 'deployments', group: '交付部署', enabled: false },
-  { key: 'env', title: '环境配置', path: 'environments', group: '交付部署', enabled: false },
+  { key: 'pipeline', title: '流水线', path: 'pipelines', group: '交付部署', enabled: true },
+  { key: 'deploy', title: '部署记录', path: 'deployments', group: '交付部署', enabled: true },
+  { key: 'env', title: '服务器配置', path: 'environments', group: '交付部署', enabled: true },
 
   { key: 'report', title: '数据报表', path: 'reports', group: '洞察', enabled: false },
 ]

@@ -17,6 +17,7 @@ from django.contrib.auth import get_user_model  # noqa: E402
 from django.db import transaction  # noqa: E402
 from django.utils import timezone  # noqa: E402
 
+from apps.delivery.models import DeployServer, Deployment, Pipeline  # noqa: E402
 from apps.stories.models import Project, Story, StoryTransition  # noqa: E402
 from apps.stories.services import import_commits  # noqa: E402
 from apps.teams.models import Team, TeamCounter, TeamMember  # noqa: E402
@@ -54,6 +55,320 @@ STORIES = [
     (1023, "chore", "统一本地开发环境变量模板", "suspended", "low", "zhangsan", "zhangsan",
      "等部署方案确定后再统一模板，避免反复改。"),
 ]
+
+# 交付部署演示：三条流水线覆盖「生产前端 / 生产后端 / 预发后端」
+PIPELINES = [
+    {
+        "name": "星河前端 · 生产",
+        "environment": "production",
+        "project": "STAR-WEB",
+        "description": "构建 dist 后由 Nginx 直接托管，不重启后端",
+        "work_dir": "/www/wwwroot/collab/frontend",
+        "repo_url": "https://github.com/example/star-web.git",
+        "default_branch": "main",
+        "production_branch": "main",
+        "engine_script": "/www/wwwroot/deploy/skill/collab-deploy/scripts/deploy.sh",
+        "health_check_url": "https://collab.example.com/",
+        "allowed_branches": ["main"],
+        "allowed_branch_glob": ["feature/*"],
+        "auto_rollback": True,
+        "stages": [
+            {"key": "pull", "name": "拉取代码", "type": "shell",
+             "command": "git fetch --prune origin && git checkout -B {branch} origin/{branch}",
+             "timeout": 300},
+            {"key": "install", "name": "安装依赖", "type": "shell",
+             "command": "npm ci", "timeout": 600},
+            {"key": "build", "name": "构建产物", "type": "shell",
+             "command": "npm run build", "timeout": 900},
+            {"key": "health", "name": "健康检查", "type": "http",
+             "command": "{health_check_url}", "timeout": 30, "expect": 200},
+        ],
+    },
+    {
+        "name": "星河服务端 · 生产",
+        "environment": "production",
+        "project": "STAR-API",
+        "description": "依赖 + 迁移 + collectstatic + 平滑重载 gunicorn",
+        "work_dir": "/www/wwwroot/collab/backend",
+        "repo_url": "https://github.com/example/star-api.git",
+        "default_branch": "main",
+        "production_branch": "main",
+        "engine_script": "/www/wwwroot/deploy/skill/collab-deploy/scripts/deploy.sh",
+        "health_check_url": "https://collab.example.com/api/v1/auth/me/",
+        "allowed_branches": ["main"],
+        "allowed_branch_glob": ["feature/*"],
+        "auto_rollback": True,
+        "stages": [
+            {"key": "pull", "name": "拉取代码", "type": "shell",
+             "command": "git fetch --prune origin && git checkout -B {branch} origin/{branch}",
+             "timeout": 300},
+            {"key": "install", "name": "安装依赖", "type": "shell",
+             "command": ".venv/bin/pip install -r requirements.txt",
+             "timeout": 900},
+            {"key": "migrate", "name": "数据库迁移", "type": "shell",
+             "command": ".venv/bin/python manage.py migrate --noinput",
+             "timeout": 600},
+            {"key": "restart", "name": "重启服务", "type": "shell",
+             "command": "systemctl reload collab-web || systemctl restart collab-web",
+             "timeout": 120},
+            {"key": "health", "name": "健康检查", "type": "http",
+             "command": "{health_check_url}", "timeout": 30, "expect": 200},
+        ],
+    },
+    {
+        "name": "星河服务端 · 预发",
+        "environment": "staging",
+        "project": "STAR-API",
+        "description": "联调环境，允许发布 feature/*，失败自动退回 main",
+        "work_dir": "/www/wwwroot/collab-staging/backend",
+        "repo_url": "https://github.com/example/star-api.git",
+        "default_branch": "feature",
+        "production_branch": "main",
+        "engine_script": "/www/wwwroot/deploy/skill/collab-deploy/scripts/deploy.sh",
+        "health_check_url": "http://127.0.0.1:8001/api/v1/auth/me/",
+        "allowed_branches": ["main", "feature"],
+        "allowed_branch_glob": ["feature/*"],
+        "auto_rollback": False,
+        "stages": [
+            {"key": "pull", "name": "拉取代码", "type": "shell",
+             "command": "git fetch --prune origin && git checkout -B {branch} origin/{branch}",
+             "timeout": 300},
+            {"key": "install", "name": "安装依赖", "type": "shell",
+             "command": ".venv/bin/pip install -r requirements.txt",
+             "timeout": 900},
+            {"key": "restart", "name": "重启服务", "type": "shell",
+             "command": "systemctl restart collab-web-staging",
+             "timeout": 120},
+            {"key": "health", "name": "健康检查", "type": "http",
+             "command": "{health_check_url}", "timeout": 30, "expect": 200},
+        ],
+    },
+]
+
+
+def _demo_stage_states(pipeline, failed_at=None, running=False):
+    states = []
+    for index, stage in enumerate(pipeline.stages or []):
+        if failed_at is not None and index > failed_at:
+            status = "pending"
+        elif failed_at is not None and index == failed_at:
+            status = "failed"
+        elif running and index >= len(pipeline.stages) - 1:
+            status = "running" if index == len(pipeline.stages) - 1 else "pending"
+        else:
+            status = "success"
+        states.append(
+            {
+                "key": stage.get("key") or f"s{index + 1}",
+                "name": stage.get("name") or f"阶段 {index + 1}",
+                "status": status,
+                "started_at": "2026-12-01 10:12:00" if status != "pending" else None,
+                "finished_at": "2026-12-01 10:12:08" if status == "success" else None,
+                "duration_ms": 8000 if status == "success" else 0,
+                "exit_code": 0 if status == "success" else (1 if status == "failed" else None),
+            }
+        )
+    return states
+
+
+def _write_demo_log(deployment):
+    """给演示记录写一份短日志，让「查看日志」不是空面板。"""
+    from pathlib import Path
+
+    from django.conf import settings
+
+    root = Path(settings.DELIVERY_LOG_ROOT)
+    root.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "=" * 68,
+        f"流水线   : {deployment.pipeline_name}（{deployment.environment}）",
+        f"目标分支 : {deployment.branch}",
+        f"操作人   : {deployment.operator_name}",
+        "=" * 68,
+    ]
+    for state in deployment.stage_states or []:
+        lines.append(f"--- {state['name']}")
+        lines.append(f"[{'ok' if state['status'] == 'success' else 'error'}] "
+                     f"{state['name']}：{state['status']}")
+    lines.append("=" * 68)
+    lines.append(f"部署结束，状态: {deployment.status.upper()}")
+    lines.append("=" * 68)
+    path = root / f"{deployment.id}.log"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    deployment.log_file = path.name
+    deployment.log_lines = len(lines)
+    deployment.save(update_fields=["log_file", "log_lines"])
+
+
+SERVERS = [
+    {
+        "name": "腾讯云 · 广州 · 生产",
+        "provider": "tencent",
+        "region": "ap-guangzhou",
+        "host": "203.0.113.10",
+        "ssh_user": "root",
+        "work_root": "/www/wwwroot/collab",
+        "web_root": "/www/wwwroot/collab-web",
+        "repo_url": "https://github.com/example/star-web.git",
+        "repo_branch": "main",
+        "service_name": "collab-web",
+        "notes": "演示数据：请替换成你自己的 CVM 公网 IP 与私钥",
+    },
+    {
+        "name": "AWS · 新加坡 · 预发",
+        "provider": "aws",
+        "region": "ap-southeast-1",
+        "host": "203.0.113.24",
+        "ssh_user": "ubuntu",
+        "work_root": "/srv/collab",
+        "web_root": "/srv/collab-web",
+        "repo_url": "https://github.com/example/star-api.git",
+        "repo_branch": "main",
+        "service_name": "collab-staging",
+        "notes": "演示数据：Ubuntu AMI 默认用户是 ubuntu",
+    },
+]
+
+
+def ensure_servers_demo(team, users):
+    """演示用的服务器占位：不填凭据，避免误连真实机器。"""
+    if DeployServer.objects.filter(team=team).exists():
+        return 0
+    for item in SERVERS:
+        DeployServer.objects.create(
+            team=team,
+            created_by=users["zhangsan"],
+            auth_type=DeployServer.AUTH_KEY,
+            **item,
+        )
+    return len(SERVERS)
+
+
+def _sync_pipeline_last(pipelines):
+    """让列表页的「最近状态」与最新一条记录一致。"""
+    for pipeline in pipelines.values():
+        last = Deployment.objects.filter(pipeline=pipeline).order_by("-id").first()
+        if last is None:
+            continue
+        Pipeline.objects.filter(pk=pipeline.pk).update(
+            last_status=(
+                Pipeline.STATUS_SUCCESS
+                if last.status == Deployment.STATUS_SUCCESS
+                else Pipeline.STATUS_FAILED
+            ),
+            last_run_at=last.finished_at,
+            last_operator=last.operator_name,
+        )
+
+
+def ensure_delivery_demo(team, users):
+    """幂等补齐流水线与部署记录（只用于演示，不执行任何命令）。"""
+    projects = {row.slug: row for row in Project.objects.filter(team=team)}
+    pipelines = {}
+    for item in PIPELINES:
+        pipeline, _ = Pipeline.objects.get_or_create(
+            team=team,
+            name=item["name"],
+            defaults={
+                "project": projects.get(item["project"]),
+                "environment": item["environment"],
+                "description": item["description"],
+                "work_dir": item["work_dir"],
+                "repo_url": item["repo_url"],
+                "default_branch": item["default_branch"],
+                "production_branch": item["production_branch"],
+                "allowed_branches": item["allowed_branches"],
+                "allowed_branch_glob": item["allowed_branch_glob"],
+                "engine_script": item["engine_script"],
+                "health_check_url": item["health_check_url"],
+                "auto_rollback": item["auto_rollback"],
+                "stages": item["stages"],
+                "created_by": users["zhangsan"],
+            },
+        )
+        pipelines[item["name"]] = pipeline
+
+    if Deployment.objects.filter(team=team).exists():
+        _sync_pipeline_last(pipelines)
+        return 0
+
+    now = timezone.now()
+    plans = [
+        ("星河前端 · 生产", "main", "success", "zhangsan", 1, 96, 0, "2a7f31c9"),
+        ("星河服务端 · 生产", "main", "success", "lisi", 2, 214, 0, "8c1d4e02"),
+        ("星河前端 · 生产", "feature/star-1019", "failed", "lisi", 3, 41, 2, "d90b7a15"),
+        ("星河服务端 · 预发", "feature/star-1020", "success", "zhangsan", 4, 133, 0, "31be9f6d"),
+        ("星河服务端 · 生产", "main", "failed", "zhangsan", 5, 38, 1, "74c2a8e0"),
+        ("星河前端 · 生产", "main", "success", "zhangsan", 6, 88, 0, "19ad5b6f"),
+        ("星河服务端 · 预发", "feature", "success", "lisi", 7, 121, 0, "c58e0d33"),
+        ("星河服务端 · 生产", "main", "success", "lisi", 8, 201, 0, "e6f17b94"),
+    ]
+    created = []
+    for name, branch, status, operator, days_ago, seconds, failed_at, sha in plans:
+        pipeline = pipelines[name]
+        started = now - timedelta(days=days_ago, hours=2)
+        failed_at = failed_at if status == "failed" else None
+        deployment = Deployment.objects.create(
+            team=team,
+            pipeline=pipeline,
+            pipeline_name=pipeline.name,
+            environment=pipeline.environment,
+            project_name=pipeline.project.name if pipeline.project else "",
+            branch=branch,
+            commit_before=sha,
+            commit_after=sha if status == "success" else "",
+            commit_subject="feat: 支持按季度归档审计日志 --story=1016",
+            status=status,
+            trigger="manual",
+            operator=users[operator],
+            operator_name=users[operator].first_name or operator,
+            stage_states=_demo_stage_states(pipeline, failed_at=failed_at),
+            stages_snapshot=pipeline.stages,
+            exit_code=0 if status == "success" else 1,
+            error_message="" if status == "success" else "健康检查返回 502（期望 200）",
+            started_at=started,
+            finished_at=started + timedelta(seconds=seconds),
+            duration_ms=seconds * 1000,
+        )
+        # auto_now_add 会覆盖传入值，这里回填成历史时间，让「近 7 天」筛选有意义
+        Deployment.objects.filter(pk=deployment.pk).update(created_at=started)
+        deployment.refresh_from_db(fields=["created_at"])
+        _write_demo_log(deployment)
+        created.append(deployment)
+
+    first = created[0]
+    # 一条回退记录，演示「失败 → 回退生产分支」的链路
+    rollback = Deployment.objects.create(
+        team=team,
+        pipeline=first.pipeline,
+        pipeline_name=first.pipeline_name,
+        environment=first.environment,
+        project_name=first.project_name,
+        branch="main",
+        commit_before=first.commit_before,
+        commit_after=first.commit_before,
+        status=Deployment.STATUS_SUCCESS,
+        trigger=Deployment.TRIGGER_ROLLBACK,
+        operator=users["zhangsan"],
+        operator_name="张三",
+        stage_states=_demo_stage_states(first.pipeline),
+        stages_snapshot=first.pipeline.stages,
+        exit_code=0,
+        note=f"手动回退自 #{first.id}",
+        rollback_of=first,
+        started_at=first.started_at + timedelta(minutes=20),
+        finished_at=first.started_at + timedelta(minutes=22),
+        duration_ms=120000,
+    )
+    Deployment.objects.filter(pk=rollback.pk).update(
+        created_at=first.started_at + timedelta(minutes=20)
+    )
+    rollback.refresh_from_db(fields=["created_at"])
+    _write_demo_log(rollback)
+    _sync_pipeline_last(pipelines)
+    return len(created) + 1
+
+
 
 
 def ensure_pending_accept(team):
@@ -241,6 +556,14 @@ def run():
     linked = ensure_codebase_demo(team, users)
     if linked:
         print(f"代码工程演示数据就绪：{len(PROJECTS)} 个项目，{linked} 条需求绑定分支与 commit")
+
+    deployments = ensure_delivery_demo(team, users)
+    if deployments:
+        print(f"交付部署演示数据就绪：{len(PIPELINES)} 条流水线，{deployments} 条部署记录")
+
+    servers = ensure_servers_demo(team, users)
+    if servers:
+        print(f"服务器演示数据就绪：{servers} 台（占位地址，不含凭据）")
 
 
 if __name__ == "__main__":
