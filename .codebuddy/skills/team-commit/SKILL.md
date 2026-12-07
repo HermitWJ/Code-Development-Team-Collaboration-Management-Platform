@@ -5,8 +5,9 @@ description: >-
   push、提 PR、合并请求、"把这次改动交上去"、"提交前先跑一遍"、"能不能直接推 main"，
   就应该使用这个 skill。它会读取项目的 CI 定义，按同样的标准在本地复跑一遍检查
   （Django 配置检查、迁移一致性、端到端烟测、前端构建、敏感信息扫描），校验 commit
-  message 是否符合 Conventional Commits，拦截直接提交 main 分支，并给出「feat 分支 +
-  PR」的正确路径与平台上的联动方式。
+  message 是否符合 Conventional Commits，拦截直接提交 main 分支，并在 PR 前检查分支是否
+  线性、是否落后主干、Rebase and merge 是否会冲突，给出「feat 分支 + PR」的正确路径与
+  平台上的联动方式。
 ---
 
 # 团队提交流程
@@ -56,6 +57,8 @@ git rebase origin/main     # 在 feat/* 分支上把基线对齐到最新 main
 
 - 落后了才需要 rebase；`git rev-list --count HEAD..origin/main` 为 0 就是已对齐；
 - rebase 有冲突时先解决再继续，拿不准就 abort 后求助；
+- **禁止用 `git merge origin/main` 更新 feat 分支**：会生成 merge commit，GitHub 的
+  "Rebase and merge" 会直接拒绝；只能 rebase；
 - 检查脚本（precommit_check.py）把「基线对齐检查」列为一等公民：落后 main 直接 FAIL，
   提交都过不了，不用等运行时炸。
 
@@ -96,7 +99,23 @@ git add -A
 git commit -m "feat(backend): 新增提交树接口并回填需求单关联 --story=1024"
 ```
 
-### 第 4 步：推分支并开 PR
+### 第 4 步：PR 前检查能否 Rebase and merge（必须）
+
+```bash
+python .codebuddy/skills/team-commit/scripts/check_pr_ready.py
+```
+
+它会检查五件事，全部 `[PASS]` 才能点 "Rebase and merge"：
+
+1. 当前不在 `main` / `master`；
+2. 已对齐 `origin/main`（落后 0 个提交）；
+3. 分支是线性的，没有 merge commit；
+4. 模拟 rebase 到 `origin/main` 无冲突（优先 `git merge-tree`，旧 Git 用临时 worktree 真跑）；
+5. 工作区是否还有未提交改动（只警告）。
+
+输出 `[FAIL]` 时会直接给出修复命令；退出码非 0 不要开 PR。
+
+### 第 5 步：推分支并开 PR
 
 ```bash
 git push -u origin feat/STAR-1024-导出月报
@@ -108,9 +127,10 @@ git push -u origin feat/STAR-1024-导出月报
 https://github.com/HermitWJ/Code-Development-Team-Collaboration-Management-Platform/compare/main...<分支名>?expand=1
 ```
 
-合并方式选 **Rebase and merge** 或 **Squash and merge**（主干开了 linear history，merge commit 会被拒）。
+合并方式选 **Rebase and merge**。主干要求 linear history，不要选 "Create a merge commit"；
+只有明确允许压平历史时才用 Squash and merge。
 
-### 第 5 步：等 CI 绿了再合
+### 第 6 步：等 CI 绿了再合
 
 主干保护里勾了 "Require status checks to pass"，CI 没绿就合不进去。三个 check 分别是
 「后端 · 配置检查与端到端烟测」「前端 · 构建」「敏感信息扫描」。
@@ -127,6 +147,19 @@ https://github.com/HermitWJ/Code-Development-Team-Collaboration-Management-Platf
 
 所以「改代码 → 推 feat 分支 → 开 PR → 合 main」这条链，和平台上的「分支树 / 迁出点 /
 需求单关联」是同一件事的两端：分支和标题写对了，平台上的进度才是准的。
+
+## PR 前检查没过怎么办
+
+| 检查结果 | 原因 | 修复 |
+| --- | --- | --- |
+| 落后 `origin/main` | 分支基线旧 | `git fetch origin && git rebase origin/main` |
+| 存在 merge commit | 曾用 `git merge origin/main` 同步 | `git rebase -i origin/main` 删掉 merge 提交；历史本身是并行分叉、冲突太多时，用 `git reset --soft origin/main && git commit` 压成一个提交 |
+| rebase 冲突 | 与主干改了同一段 | `git rebase origin/main`，解决后 `git add -A && git rebase --continue`；实在解不了就 `git rebase --abort` 后求助 |
+| 工作区有改动 | 还没提交 | 先 `git add -A && git commit`，否则不会进入 PR |
+| 没有新提交 | 分支和 main 一样 | 确认代码是否已经合并过 |
+
+**不要用 merge commit 绕过 rebase 检查**：主干要求 linear history，merge commit 会被拒绝，
+平台的分支进度也会出现多余节点。
 
 ## 检查没过怎么办
 
@@ -150,5 +183,6 @@ https://github.com/HermitWJ/Code-Development-Team-Collaboration-Management-Platf
 | --- | --- |
 | "帮我提交这些改动" | 先跑第 1、2 步，确认分支与检查，再按规范写 message 提交、推送并给 PR 链接 |
 | "直接推 main 行不行" | 不行，解释保护规则与平台提交树的需求，改走 feat 分支 + PR |
+| "这个 PR 能不能 rebase merge" | 先跑 `check_pr_ready.py`；FAIL 就按输出的命令修，不要点按钮试 |
 | "CI 挂了帮我看看" | 打开对应 run 的日志定位失败的 job；本地按同样的命令复现 |
 | "这个 commit message 行不行" | 用脚本的 message 校验，或按上面的格式规范判断 |
