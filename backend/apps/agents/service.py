@@ -147,11 +147,19 @@ def build_spec(agent):
     return spec_mod.build_effective_spec(agent)
 
 
-def apply_spec_to_agent(agent, raw_spec):
-    """把平台提交的规格归一化，并同步旧列（provider/model/prompt）保持兼容。"""
+def apply_spec_to_agent(agent, raw_spec, modules=None):
+    """把平台提交的规格归一化，并同步旧列（provider/model/prompt）保持兼容。
+
+    modules 是已解析的能力模块快照（来自团队能力模块表）；传 None 表示
+    「沿用当前草稿里的模块」，避免只改提示词时把模块清空。
+    """
     raw = dict(raw_spec or {})
     # 场景列是权威值：避免只改 kind 时旧 spec.scene 把提示词又拉回旧场景
     raw["scene"] = getattr(agent, "kind", "") or spec_mod.SCENE_CODE_REVIEW
+    if modules is not None:
+        raw["modules"] = list(modules)
+    elif "modules" not in raw:
+        raw["modules"] = list((agent.spec or {}).get("modules") or [])
     # 页面上「指令」字段是团队 Prompt 的权威来源：它变了就以它为准，
     # 避免旧 spec 里的 team_prompt 覆盖新输入。
     if getattr(agent, "prompt", ""):

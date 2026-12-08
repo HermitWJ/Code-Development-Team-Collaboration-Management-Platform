@@ -37,4 +37,39 @@ export const agentApi = {
     }),
   invocations: (teamId, agentId) =>
     request(`/teams/${teamId}/agents/${agentId}/invocations/`),
+  // 配置面资产：MCP 目录、系统提示词模板、能力模块
+  catalog: (teamId) => request(`/teams/${teamId}/agents/catalog/`),
+  promptTemplates: {
+    list: (teamId, params) =>
+      request(`/teams/${teamId}/agents/prompt-templates/`, { params }),
+    create: (teamId, data) =>
+      request(`/teams/${teamId}/agents/prompt-templates/`, {
+        method: 'POST',
+        data,
+      }),
+    update: (teamId, templateId, data) =>
+      request(`/teams/${teamId}/agents/prompt-templates/${templateId}/`, {
+        method: 'PATCH',
+        data,
+      }),
+    remove: (teamId, templateId) =>
+      request(`/teams/${teamId}/agents/prompt-templates/${templateId}/`, {
+        method: 'DELETE',
+      }),
+  },
+  modules: {
+    list: (teamId, params) =>
+      request(`/teams/${teamId}/agents/modules/`, { params }),
+    create: (teamId, data) =>
+      request(`/teams/${teamId}/agents/modules/`, { method: 'POST', data }),
+    update: (teamId, moduleId, data) =>
+      request(`/teams/${teamId}/agents/modules/${moduleId}/`, {
+        method: 'PATCH',
+        data,
+      }),
+    remove: (teamId, moduleId) =>
+      request(`/teams/${teamId}/agents/modules/${moduleId}/`, {
+        method: 'DELETE',
+      }),
+  },
 }

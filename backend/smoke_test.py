@@ -352,6 +352,14 @@ def main():
     assert any(row["status"] == "pending_accept" for row in stats["status_distribution"])
     assert stats["mine"]["user"]["username"] == "zhangsan"
     assert len(stats["trend"]) == 7
+    # 成员负载以「我」为第一视角：当前用户置顶，其余成员保持原有排序
+    member_load = stats["member_load"]
+    assert member_load and member_load[0]["is_me"] is True, member_load
+    assert member_load[0]["user"]["username"] == "zhangsan", member_load[0]
+    others = member_load[1:]
+    assert others == sorted(
+        others, key=lambda row: (-row["total"], row["user"]["username"])
+    ), others
     checks.append("团队 + 个人指标看板接口")
 
     response = zhangsan.post(
@@ -1429,6 +1437,117 @@ def main():
     checks.append(
         "智能体平台化：Spec 版本/Manifest/调用账本/度量/MCP 白名单与敏感路径"
     )
+
+    # 配置资产：提示词模板 + 能力模块（从 MCP 接口组装）→ 智能体引用后并入规格
+    from apps.agents.models import CapabilityModule, PromptTemplate
+    from apps.ai_review.orchestrator import _system_prompt as agent_system_prompt
+
+    templates_url = f"{agents_url}prompt-templates/"
+    modules_url = f"{agents_url}modules/"
+    response = lisi.post(
+        templates_url,
+        {"name": "成员不该能建模板", "content": "x"},
+        format="json",
+    )
+    assert response.status_code == 403, (response.status_code, response.data)
+    response = zhangsan.post(
+        templates_url,
+        {
+            "name": "烟测评审模板",
+            "scene": "code_review",
+            "description": "烟测夹具",
+            "content": "只评审改动行，先看事务边界。",
+        },
+        format="json",
+    )
+    assert response.status_code == 201, (response.status_code, response.data)
+    template_row = response.data
+    assert template_row["scene_label"] == "代码评审", template_row
+    assert PromptTemplate.objects.filter(
+        team=team, name="烟测评审模板"
+    ).exists()
+    response = zhangsan.post(
+        templates_url,
+        {"name": "烟测评审模板", "content": "重复"},
+        format="json",
+    )
+    assert response.status_code == 400, (response.status_code, response.data)
+    assert response.data["code"] == "PROMPT_TEMPLATE_TAKEN", response.data
+    response = lisi.get(templates_url)
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["can_manage"] is False
+    assert any(
+        item["name"] == "烟测评审模板" for item in response.data["results"]
+    ), response.data["results"]
+
+    response = lisi.post(
+        modules_url,
+        {"name": "成员不该能建模块", "tools": ["read_file"]},
+        format="json",
+    )
+    assert response.status_code == 403, (response.status_code, response.data)
+    response = zhangsan.post(
+        modules_url,
+        {
+            "name": "烟测上下文模块",
+            "summary": "只读上下文",
+            "prompt": "先读需求单再读 diff，不要泛读整个仓库。",
+            "tools": ["get_story_context", "read_file"],
+            "max_calls": 4,
+        },
+        format="json",
+    )
+    assert response.status_code == 201, (response.status_code, response.data)
+    module_row = response.data
+    assert module_row["tool_count"] == 2, module_row
+    assert [item["name"] for item in module_row["tool_items"]] == [
+        "get_story_context",
+        "read_file",
+    ], module_row["tool_items"]
+    assert CapabilityModule.objects.filter(
+        team=team, name="烟测上下文模块"
+    ).exists()
+    response = zhangsan.post(
+        modules_url,
+        {"name": "非法工具模块", "tools": ["drop_database"]},
+        format="json",
+    )
+    assert response.status_code == 400, (response.status_code, response.data)
+
+    response = zhangsan.get(f"{agents_url}catalog/")
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["tool_packs"], response.data
+    assert any(
+        item["name"] == "烟测上下文模块" for item in response.data["modules"]
+    ), response.data["modules"]
+
+    response = zhangsan.patch(
+        f"{agents_url}{agent_row['id']}/",
+        {"module_ids": [module_row["id"]]},
+        format="json",
+    )
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert [item["id"] for item in response.data["spec"]["modules"]] == [
+        module_row["id"]
+    ], response.data["spec"]["modules"]
+    assert "get_story_context" in response.data["tools"], response.data["tools"]
+    # 只切模块不应重写智能体自己的系统提示词
+    assert (
+        response.data["spec"]["instructions"] == "自定义系统提示词：只关注事务边界。"
+    ), response.data["spec"]["instructions"]
+    merged_prompt = agent_system_prompt(response.data["spec"])
+    assert "【能力模块 · 烟测上下文模块】" in merged_prompt, merged_prompt
+
+    # 取消引用后回到显式工具白名单，模块提示词不再参与
+    response = zhangsan.patch(
+        f"{agents_url}{agent_row['id']}/",
+        {"module_ids": []},
+        format="json",
+    )
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert response.data["spec"]["modules"] == [], response.data["spec"]
+    assert "get_story_context" not in response.data["tools"], response.data["tools"]
+    checks.append("智能体平台化：提示词模板与能力模块可从 MCP 接口组装并被引用")
 
     # 接口：GET 汇总 / POST 触发 / 非评审角色 403
     ai_url = code + f"change-sets/{ai_set.id}/ai-review/"

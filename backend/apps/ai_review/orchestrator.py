@@ -63,7 +63,8 @@ def _system_prompt(spec=None):
     """
     if spec is not None and not isinstance(spec, dict):
         spec = agent_spec.build_effective_spec(spec)
-    text = ((spec or {}).get("instructions") or "").strip()
+    # 模块化配置：团队指令 + 所选能力模块的补充说明一起组成系统提示词
+    text = agent_spec.composed_instructions(spec)
     return text or SYSTEM_PROMPT
 
 
