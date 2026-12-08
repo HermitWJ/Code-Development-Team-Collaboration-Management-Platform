@@ -21,11 +21,6 @@ const team = useTeamStore()
 const project = useProjectStore()
 const toast = useToastStore()
 
-// 工作台把看板作为页签嵌入，标题与面包屑由工作台统一提供
-defineProps({
-  embedded: { type: Boolean, default: false },
-})
-
 const stats = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -137,8 +132,8 @@ const hoverRow = computed(
 </script>
 
 <template>
-  <div class="board" :class="{ 'is-embedded': embedded }">
-    <div v-if="!embedded" class="board__head">
+  <div class="board">
+    <div class="board__head">
       <div>
         <nav class="u-label board__crumb">协作平台 / 工作台 / 工作看板</nav>
         <h1 class="display">工作看板</h1>
@@ -158,16 +153,7 @@ const hoverRow = computed(
         </button>
       </div>
     </div>
-    <div v-if="embedded" class="board__bar">
-      <div class="board__scope">
-        <span class="u-label">项目</span>
-        <span class="board__project">{{ project.currentProject?.name || '未选择' }}</span>
-      </div>
-      <button class="btn btn--sm" :disabled="loading" @click="load">
-        {{ loading ? '刷新中…' : '刷新数据' }}
-      </button>
-    </div>
-    <div v-if="!embedded" class="board__rule"></div>
+    <div class="board__rule"></div>
 
     <div v-if="error" class="state-block">
       <div class="state-block__title">看板没能加载</div>
@@ -489,11 +475,6 @@ const hoverRow = computed(
   margin: 0 auto;
   padding: var(--space-12) var(--margin) var(--space-16);
 }
-/* 嵌入工作台页签时去掉重复的页边距与标题区 */
-.board.is-embedded {
-  max-width: none;
-  padding: 0;
-}
 .board__head {
   display: flex;
   align-items: flex-end;
@@ -515,14 +496,6 @@ const hoverRow = computed(
   text-align: right;
 }
 .board__project { font-weight: 600; }
-/* 嵌入工作台时的精简工具栏：保留项目上下文与刷新 */
-.board__bar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-4);
-  margin-bottom: var(--space-4);
-}
 .board__rule {
   height: 1px;
   margin-bottom: var(--space-8);

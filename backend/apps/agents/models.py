@@ -291,23 +291,35 @@ class PromptTemplate(models.Model):
 
 
 class CapabilityModule(models.Model):
-    """能力模块：把若干 MCP 工具 + 一段角色补充，打包成一个可复用的功能块。
+    """能力模块：把一类能力打包成可复用的功能块。
 
-    智能体配置不再逐个勾工具、逐段写提示词，而是引用若干模块；运行时把
-    模块的工具并入白名单、模块提示词并入系统提示词。目标是让「新建一个
-    智能体」变成选模块，而不是每次从零配一遍。
+    模块按类型分：MCP 模块挂一组 MCP 接口，Skill 模块引用一个技能包/脚本，
+    其他模块先只承载提示词。智能体配置不再逐个勾工具、逐段写提示词，而是
+    引用若干模块；运行时把模块的工具并入白名单、模块提示词并入系统提示词。
     """
+
+    KIND_MCP = "mcp"
+    KIND_SKILL = "skill"
+    KIND_OTHER = "other"
+    KIND_CHOICES = [
+        (KIND_MCP, "MCP 模块"),
+        (KIND_SKILL, "Skill 模块"),
+        (KIND_OTHER, "其他模块"),
+    ]
 
     team = models.ForeignKey(
         "teams.Team", on_delete=models.CASCADE, related_name="capability_modules"
     )
     name = models.CharField(max_length=64)
+    kind = models.CharField(max_length=16, choices=KIND_CHOICES, default=KIND_MCP)
     slug = models.CharField(max_length=32, blank=True, default="")
     summary = models.CharField(max_length=200, blank=True, default="")
-    # 模块自带的一段提示词：写清楚「这个模块要求模型怎么用这些工具」
+    # 模块自带的一段提示词：写清楚「这个模块要求模型怎么用这些能力」
     prompt = models.TextField(blank=True, default="")
-    # 只存 MCP 工具名；保存时按 catalog.TOOL_BY_NAME 校验，废弃工具自动剔除
+    # MCP 模块：只存工具名，保存时按 catalog.TOOL_BY_NAME 校验，废弃工具自动剔除
     tools = models.JSONField(default=list, blank=True)
+    # Skill 模块：技能标识（如 collab-deploy），供运行时/外部平台识别
+    skill_ref = models.CharField(max_length=200, blank=True, default="")
     max_calls = models.PositiveSmallIntegerField(default=8)
     enabled = models.BooleanField(default=True)
     created_by = models.ForeignKey(
@@ -347,9 +359,11 @@ class CapabilityModule(models.Model):
         return {
             "id": self.id,
             "name": self.name,
+            "kind": self.kind,
             "slug": self.slug,
             "prompt": self.prompt or "",
             "tools": list(self.tools or []),
+            "skill_ref": self.skill_ref or "",
             "max_calls": self.max_calls,
         }
 

@@ -1514,6 +1514,34 @@ def main():
     )
     assert response.status_code == 400, (response.status_code, response.data)
 
+    # 模块按类型区分：Skill 模块不依赖 MCP 接口，MCP 模块必须选接口
+    response = zhangsan.post(
+        modules_url,
+        {
+            "name": "烟测技能模块",
+            "kind": "skill",
+            "skill_ref": "collab-deploy",
+            "prompt": "部署前先跑自检脚本。",
+        },
+        format="json",
+    )
+    assert response.status_code == 201, (response.status_code, response.data)
+    skill_row = response.data
+    assert skill_row["kind"] == "skill", skill_row
+    assert skill_row["kind_label"] == "Skill 模块", skill_row
+    assert skill_row["tools"] == [], skill_row["tools"]
+    response = lisi.get(modules_url, {"kind": "skill"})
+    assert response.status_code == 200, (response.status_code, response.data)
+    assert [item["name"] for item in response.data["results"]] == [
+        "烟测技能模块"
+    ], response.data["results"]
+    response = zhangsan.post(
+        modules_url,
+        {"name": "空接口 MCP 模块"},
+        format="json",
+    )
+    assert response.status_code == 400, (response.status_code, response.data)
+
     response = zhangsan.get(f"{agents_url}catalog/")
     assert response.status_code == 200, (response.status_code, response.data)
     assert response.data["tool_packs"], response.data

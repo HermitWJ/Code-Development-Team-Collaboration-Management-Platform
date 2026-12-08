@@ -299,9 +299,11 @@ def normalize_modules(raw):
         row = {
             "id": item.get("id"),
             "name": name,
+            "kind": str(item.get("kind") or "mcp")[:16],
             "slug": str(item.get("slug") or "")[:32],
             "prompt": str(item.get("prompt") or "").strip()[:MODULE_PROMPT_LIMIT],
             "tools": tools,
+            "skill_ref": str(item.get("skill_ref") or "")[:200],
             "max_calls": _as_int(item.get("max_calls"), 0, 30, 8),
         }
         rows.append(row)

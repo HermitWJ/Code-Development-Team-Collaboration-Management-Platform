@@ -1043,7 +1043,7 @@ onMounted(async () => {
             <span class="module-card__body">
               <span class="module-card__name">
                 {{ mod.name }}
-                <span class="u-label">{{ mod.tool_count }} 个接口</span>
+                <span class="u-label">{{ mod.kind_label || 'MCP 模块' }}</span>
               </span>
               <span class="module-card__desc">{{ mod.summary || '没有说明' }}</span>
               <span class="module-card__tools">
@@ -1054,6 +1054,9 @@ onMounted(async () => {
                 >
                   {{ item.title }}
                 </span>
+                <span v-if="mod.skill_ref" class="module-chip module-chip--skill">
+                  {{ mod.skill_ref }}
+                </span>
               </span>
             </span>
           </label>
@@ -1062,7 +1065,7 @@ onMounted(async () => {
           还没有能力模块。<router-link
             :to="{ name: 'capability-modules', params: { teamId } }"
           >
-            去「能力模块」按 MCP 接口组装一个 →
+            去「能力模块」按 MCP 接口 / Skill 组装一个 →
           </router-link>
         </div>
       </section>
@@ -2127,6 +2130,10 @@ onMounted(async () => {
   border-radius: var(--radius-sm);
   color: var(--ink-2);
   font-size: 10px;
+}
+.module-chip--skill {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--accent);
 }
 .module-tag { color: var(--accent); }
 

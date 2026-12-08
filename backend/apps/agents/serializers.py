@@ -370,11 +370,12 @@ class PromptTemplateSerializer(serializers.ModelSerializer):
 
 
 class CapabilityModuleSerializer(serializers.ModelSerializer):
-    """能力模块：MCP 工具 + 提示词，组装成智能体可引用的功能块。"""
+    """能力模块：按类型打包 MCP 接口 / Skill 技能 / 提示词，供智能体引用。"""
 
     tools = serializers.ListField(
         child=serializers.CharField(), required=False, allow_empty=True
     )
+    kind_label = serializers.SerializerMethodField()
     tool_count = serializers.SerializerMethodField()
     tool_items = serializers.SerializerMethodField()
     owner = serializers.SerializerMethodField()
@@ -384,12 +385,15 @@ class CapabilityModuleSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "kind",
+            "kind_label",
             "slug",
             "summary",
             "prompt",
             "tools",
             "tool_count",
             "tool_items",
+            "skill_ref",
             "max_calls",
             "enabled",
             "owner",
@@ -397,6 +401,9 @@ class CapabilityModuleSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["slug", "created_at", "updated_at"]
+
+    def get_kind_label(self, obj):
+        return obj.get_kind_display()
 
     def get_tool_count(self, obj):
         return len(obj.tools or [])
@@ -423,6 +430,11 @@ class CapabilityModuleSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("模块名称不能为空")
         return text
 
+    def validate_kind(self, value):
+        text = (value or "").strip()
+        allowed = {item[0] for item in CapabilityModule.KIND_CHOICES}
+        return text if text in allowed else CapabilityModule.KIND_MCP
+
     def validate_tools(self, value):
         names = []
         for raw in value or []:
@@ -433,9 +445,10 @@ class CapabilityModuleSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(f"未登记的 MCP 工具：{text}")
             if text not in names:
                 names.append(text)
-        if not names:
-            raise serializers.ValidationError("至少选择一个 MCP 接口")
         return names
+
+    def validate_skill_ref(self, value):
+        return (value or "").strip()[:200]
 
     def validate_max_calls(self, value):
         try:
@@ -443,6 +456,20 @@ class CapabilityModuleSerializer(serializers.ModelSerializer):
         except (TypeError, ValueError):
             return 8
         return max(0, min(30, number))
+
+    def validate(self, attrs):
+        kind = attrs.get("kind")
+        if kind is None:
+            kind = getattr(self.instance, "kind", CapabilityModule.KIND_MCP)
+        tools = attrs.get("tools")
+        if tools is None and self.instance is not None:
+            tools = self.instance.tools
+        # 只有 MCP 模块强依赖接口清单；Skill / 其他模块可以只挂提示词
+        if kind == CapabilityModule.KIND_MCP and not tools:
+            raise serializers.ValidationError(
+                {"tools": "MCP 模块至少选择一个 MCP 接口"}
+            )
+        return attrs
 
 
 def catalog_tool(name):
