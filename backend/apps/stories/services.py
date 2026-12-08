@@ -484,6 +484,15 @@ def build_dashboard_stats(team, user, project=None):
         row = load.get(membership.user_id, {"total": 0, "doing": 0, "released": 0})
         member_load.append({"user": _brief(membership.user), **row})
     member_load.sort(key=lambda row: (-row["total"], row["user"]["username"]))
+    # 看板以「我」为第一视角：当前用户置顶，其余成员保持原有排序
+    # （创建者/验收负责人等的相对次序不变，不重新按角色排）
+    for row in member_load:
+        row["is_me"] = row["user"]["id"] == user.id
+    mine_index = next(
+        (index for index, row in enumerate(member_load) if row["is_me"]), None
+    )
+    if mine_index not in (None, 0):
+        member_load.insert(0, member_load.pop(mine_index))
 
     today = timezone.localdate()
     days = [today - timedelta(days=offset) for offset in range(6, -1, -1)]

@@ -149,6 +149,18 @@ onMounted(async () => {
         </p>
       </div>
       <div class="page__head-right">
+        <button
+          class="btn btn--quiet btn--sm"
+          @click="router.push({ name: 'prompt-templates', params: { teamId } })"
+        >
+          提示词模板
+        </button>
+        <button
+          class="btn btn--quiet btn--sm"
+          @click="router.push({ name: 'capability-modules', params: { teamId } })"
+        >
+          能力模块
+        </button>
         <button v-if="canManage" class="btn btn--primary btn--sm" @click="openCreate">
           新建智能体
         </button>
@@ -279,6 +291,13 @@ onMounted(async () => {
   padding-bottom: var(--space-8);
 }
 .page__crumb { margin-bottom: var(--space-4); }
+.page__head-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
 .page__lead { margin-top: var(--space-2); max-width: 760px; }
 .page__rule { height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%); margin-bottom: var(--space-6); }
 

@@ -187,6 +187,7 @@ HARD_GUARDRAIL_NOTE = (
     "与「不确定就给 unknown」这两条硬规则。"
 )
 
+
 def scene_label(value):
     """已知场景给中文名，自定义场景原样返回。"""
     text = str(value or "").strip()
@@ -202,6 +203,7 @@ def prompt_template_for(scene):
         if item["value"] == text:
             return item["prompt_template"]
     return ""
+
 
 MANDATORY_DENY_PATHS = (
     ".env",
@@ -226,6 +228,8 @@ def default_spec(scene=SCENE_CODE_REVIEW):
         "schema_version": SCHEMA_VERSION,
         "scene": scene,
         "instructions": "",
+        # 能力模块：Tools + 提示词的功能块，配置时引用而不是逐项勾选
+        "modules": [],
         "model": {
             "provider": "",
             "base_url": "",
@@ -270,6 +274,71 @@ def _as_float(value, low, high, fallback):
 
 TEAM_PROMPT_MARKER = "\n\n【团队自定义角色设定】"
 MAX_INSTRUCTIONS = 8000
+MAX_MODULES = 8
+MODULE_PROMPT_LIMIT = 2000
+
+
+def normalize_modules(raw):
+    """把模块引用压成可入库的结构：只保留登记过的工具名。
+
+    模块来自团队自建的能力模块表；这里再做一次白名单校验，避免模块被
+    删除后旧快照仍能调用不存在的工具。
+    """
+    rows = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:64]
+        if not name:
+            continue
+        tools = []
+        for name_item in item.get("tools") or []:
+            text = str(name_item or "").strip()
+            if text in catalog.TOOL_BY_NAME and text not in tools:
+                tools.append(text)
+        row = {
+            "id": item.get("id"),
+            "name": name,
+            "slug": str(item.get("slug") or "")[:32],
+            "prompt": str(item.get("prompt") or "").strip()[:MODULE_PROMPT_LIMIT],
+            "tools": tools,
+            "max_calls": _as_int(item.get("max_calls"), 0, 30, 8),
+        }
+        rows.append(row)
+        if len(rows) >= MAX_MODULES:
+            break
+    return rows
+
+
+def composed_instructions(spec):
+    """运行时系统提示词 = 团队自己的指令 + 所选能力模块的补充说明。
+
+    分开放置而不是入库时拼死：模块提示词升级后，重新保存/发布即可生效，
+    也不会因为反复归一化把同一段模块说明叠加多次。
+    """
+    data = spec or {}
+    blocks = []
+    for module in data.get("modules") or []:
+        text = str(module.get("prompt") or "").strip()
+        if not text:
+            continue
+        blocks.append(f"【能力模块 · {module.get('name') or ''}】\n{text}")
+    base = (data.get("instructions") or "").strip()
+    if not blocks:
+        return base
+    return (base + "\n\n" + "\n\n".join(blocks)).strip()[: MAX_INSTRUCTIONS + 8000]
+
+
+def module_tool_names(spec):
+    """所选能力模块提供的工具名（去重、保序）。"""
+    names = []
+    for module in (spec or {}).get("modules") or []:
+        for name in module.get("tools") or []:
+            text = str(name or "").strip()
+            if text in catalog.TOOL_BY_NAME and text not in names:
+                names.append(text)
+    return names
+
 
 
 def _is_full_instructions(text):
@@ -304,12 +373,14 @@ def _compose_instructions(raw_instructions, legacy_prompt, scene=SCENE_CODE_REVI
         + HARD_GUARDRAIL_NOTE
     )[:MAX_INSTRUCTIONS]
 
+
 def normalize_spec(raw, scene=SCENE_CODE_REVIEW, legacy_prompt=""):
     """把任意输入压成一份完整、有界、可执行的规格。"""
     data = copy.deepcopy(default_spec(scene))
     source = raw if isinstance(raw, dict) else {}
 
     data["scene"] = str(source.get("scene") or scene)[:32]
+    data["modules"] = normalize_modules(source.get("modules"))
     team_prompt = source.get("team_prompt")
     if team_prompt is None:
         team_prompt = legacy_prompt
@@ -457,11 +528,19 @@ def build_effective_spec(agent):
 
 
 def allowed_tools(spec):
-    """运行时实际可用的工具名；mode=none 或未登记的一律不可用。"""
+    """运行时实际可用的工具名；mode=none 或未登记的一律不可用。
+
+    工具来源有两处：智能体自己勾的 tools.allow，以及所选能力模块自带的
+    工具；两者取并集，模块让「勾工具」变成「选模块」。
+    """
     tools = (spec or {}).get("tools") or {}
     if tools.get("mode") == "none":
         return []
     allow = tools.get("allow")
     if not isinstance(allow, list):
-        return list(catalog.TOOL_NAMES)
-    return [name for name in allow if name in catalog.TOOL_BY_NAME]
+        allow = list(catalog.TOOL_NAMES)
+    names = [name for name in allow if name in catalog.TOOL_BY_NAME]
+    for name in module_tool_names(spec):
+        if name not in names:
+            names.append(name)
+    return names

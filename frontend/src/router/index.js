@@ -6,9 +6,10 @@ import Login from '../views/Login.vue'
 import Register from '../views/Register.vue'
 import AgentCenter from '../views/AgentCenter.vue'
 import AgentEdit from '../views/AgentEdit.vue'
-import Dashboard from '../views/Dashboard.vue'
+import CapabilityModules from '../views/agents/CapabilityModules.vue'
+import PromptTemplates from '../views/agents/PromptTemplates.vue'
 import PlatformTeams from '../views/PlatformTeams.vue'
-import TeamSettings from '../views/TeamSettings.vue'
+import Workbench from '../views/Workbench.vue'
 import BranchList from '../views/code/BranchList.vue'
 import CommitDetail from '../views/code/CommitDetail.vue'
 import CommitList from '../views/code/CommitList.vue'
@@ -31,13 +32,22 @@ const routes = [
         path: '',
         redirect: () => {
           const teamId = localStorage.getItem('collab_team_id')
-          return teamId ? `/teams/${teamId}/dashboard` : '/login'
+          return teamId ? `/teams/${teamId}/workbench` : '/login'
         },
       },
       {
+        path: 'teams/:teamId/workbench',
+        name: 'workbench',
+        component: Workbench,
+      },
+      // 兼容旧入口：工作看板与团队设置已合并到工作台页签
+      {
         path: 'teams/:teamId/dashboard',
         name: 'dashboard',
-        component: Dashboard,
+        redirect: (to) => ({
+          name: 'workbench',
+          params: { teamId: to.params.teamId },
+        }),
       },
       {
         path: 'platform/teams',
@@ -47,7 +57,11 @@ const routes = [
       {
         path: 'teams/:teamId/settings',
         name: 'team-settings',
-        component: TeamSettings,
+        redirect: (to) => ({
+          name: 'workbench',
+          params: { teamId: to.params.teamId },
+          query: { tab: 'team' },
+        }),
       },
       {
         path: 'teams/:teamId/projects',
@@ -93,6 +107,17 @@ const routes = [
         path: 'teams/:teamId/agents/new',
         name: 'agent-new',
         component: AgentEdit,
+      },
+      // 智能能力配置资产：提示词模板与能力模块（静态路径须在 :agentId 之前）
+      {
+        path: 'teams/:teamId/agents/prompt-templates',
+        name: 'prompt-templates',
+        component: PromptTemplates,
+      },
+      {
+        path: 'teams/:teamId/agents/modules',
+        name: 'capability-modules',
+        component: CapabilityModules,
       },
       {
         path: 'teams/:teamId/agents/:agentId',

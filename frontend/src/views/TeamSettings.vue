@@ -17,10 +17,23 @@ const team = useTeamStore()
 const userStore = useUserStore()
 const toast = useToastStore()
 
+// 工作台把团队设置作为页签嵌入，标题与面包屑由工作台统一提供
+defineProps({
+  embedded: { type: Boolean, default: false },
+})
+
 // 团队创建只对团队管理员开放（资格来自平台超管发放的密钥）
 const canCreateTeam = computed(() => Boolean(userStore.user?.is_team_admin))
 
 const teamId = computed(() => Number(route.params.teamId) || 0)
+
+function goWorkbench(query = {}) {
+  router.push({
+    name: 'workbench',
+    params: { teamId: teamId.value },
+    query,
+  })
+}
 const current = computed(
   () => team.teams.find((item) => item.id === teamId.value) || null
 )
@@ -54,7 +67,7 @@ function openEdit() {
 async function onTeamCreated(created) {
   await team.loadTeams()
   await team.switchTeam(created.id, { reload: false })
-  router.push({ name: 'team-settings', params: { teamId: created.id } })
+  goWorkbench({ tab: 'team' })
 }
 
 async function onTeamSaved() {
@@ -83,7 +96,11 @@ watch(() => team.epoch, refreshAll)
 
 async function switchTo(row) {
   await team.switchTeam(row.id, { reload: false })
-  router.push({ name: 'team-settings', params: { teamId: row.id } })
+  router.push({
+    name: 'workbench',
+    params: { teamId: row.id },
+    query: { tab: 'team' },
+  })
 }
 
 async function deleteTeam(row, event) {
@@ -102,7 +119,11 @@ async function deleteTeam(row, event) {
     if (team.currentTeamId === row.id) {
       const next = team.teams[0]?.id || 0
       await team.switchTeam(next, { reload: false })
-      router.push({ name: 'team-settings', params: { teamId: next } })
+      router.push({
+        name: 'workbench',
+        params: { teamId: next },
+        query: { tab: 'team' },
+      })
     }
     toast.notify(`团队 ${row.slug} 已删除`)
   } catch (err) {
@@ -343,8 +364,8 @@ async function copyTeamCode() {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page__head">
+  <div class="page" :class="{ 'is-embedded': embedded }">
+    <div v-if="!embedded" class="page__head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 团队管理 / 团队设置</nav>
         <h1 class="display">团队管理</h1>
@@ -362,7 +383,17 @@ async function copyTeamCode() {
         </button>
       </div>
     </div>
-    <div class="page__rule"></div>
+    <div v-if="embedded" class="page__bar">
+      <span class="u-label">共 {{ team.teams.length }} 个团队</span>
+      <button
+        v-if="canCreateTeam"
+        class="btn btn--primary btn--sm"
+        @click="openCreate"
+      >
+        ＋ 新建团队
+      </button>
+    </div>
+    <div v-if="!embedded" class="page__rule"></div>
 
     <div class="grid">
       <section class="card">
@@ -668,6 +699,11 @@ async function copyTeamCode() {
   margin: 0 auto;
   padding: var(--space-12) var(--margin) var(--space-16);
 }
+/* 嵌入工作台页签时去掉重复的页边距与标题区 */
+.page.is-embedded {
+  max-width: none;
+  padding: 0;
+}
 .page__head {
   display: flex;
   align-items: flex-end;
@@ -683,6 +719,14 @@ async function copyTeamCode() {
   gap: var(--space-3);
 }
 .page__team { font-weight: 600; }
+/* 嵌入工作台时的精简工具栏 */
+.page__bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
 .page__rule {
   height: 1px;
   background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%);

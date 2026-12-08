@@ -3,7 +3,7 @@ import re
 from rest_framework import serializers
 
 from apps.agents import spec as spec_mod
-from apps.agents.models import Agent
+from apps.agents.models import Agent, CapabilityModule, PromptTemplate
 
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{2,15}$")
 MAX_TAGS = 5
@@ -192,6 +192,12 @@ class AgentUpsertSerializer(serializers.Serializer):
         required=False, allow_blank=True, allow_null=True, trim_whitespace=True
     )
     spec = serializers.JSONField(required=False)
+    # 能力模块引用：只传模块 id，工具与提示词由后端按当前模块版本解析
+    module_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        allow_empty=True,
+    )
 
     def validate_name(self, value):
         if not value.strip():
@@ -300,3 +306,148 @@ class PreviewSerializer(serializers.Serializer):
     message = serializers.CharField(
         max_length=2000, required=False, allow_blank=True, default="你好"
     )
+
+
+def _owner_brief(user):
+    if user is None:
+        return None
+    return {
+        "id": user.id,
+        "username": user.username,
+        "display_name": user.first_name or user.username,
+    }
+
+
+class PromptTemplateSerializer(serializers.ModelSerializer):
+    """团队系统提示词模板：读接口回显作者与场景中文名。"""
+
+    scene_label = serializers.SerializerMethodField()
+    owner = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PromptTemplate
+        fields = [
+            "id",
+            "name",
+            "scene",
+            "scene_label",
+            "description",
+            "content",
+            "tags",
+            "owner",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["created_at", "updated_at"]
+
+    def get_scene_label(self, obj):
+        return spec_mod.scene_label(obj.scene)
+
+    def get_owner(self, obj):
+        return _owner_brief(obj.created_by)
+
+    def validate_name(self, value):
+        text = (value or "").strip()
+        if not text:
+            raise serializers.ValidationError("模板名称不能为空")
+        return text
+
+    def validate_scene(self, value):
+        return (value or "").strip()[:32]
+
+    def validate_content(self, value):
+        return (value or "")[:50000]
+
+    def validate_tags(self, value):
+        items = []
+        for raw in value or []:
+            text = str(raw or "").strip()[:16]
+            if text and text not in items:
+                items.append(text)
+            if len(items) >= 5:
+                break
+        return items
+
+
+class CapabilityModuleSerializer(serializers.ModelSerializer):
+    """能力模块：MCP 工具 + 提示词，组装成智能体可引用的功能块。"""
+
+    tools = serializers.ListField(
+        child=serializers.CharField(), required=False, allow_empty=True
+    )
+    tool_count = serializers.SerializerMethodField()
+    tool_items = serializers.SerializerMethodField()
+    owner = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CapabilityModule
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "summary",
+            "prompt",
+            "tools",
+            "tool_count",
+            "tool_items",
+            "max_calls",
+            "enabled",
+            "owner",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["slug", "created_at", "updated_at"]
+
+    def get_tool_count(self, obj):
+        return len(obj.tools or [])
+
+    def get_tool_items(self, obj):
+        rows = []
+        for name in obj.tools or []:
+            item = catalog_tool(name)
+            rows.append(
+                {
+                    "name": name,
+                    "title": (item or {}).get("title") or name,
+                    "pack": (item or {}).get("pack") or "",
+                }
+            )
+        return rows
+
+    def get_owner(self, obj):
+        return _owner_brief(obj.created_by)
+
+    def validate_name(self, value):
+        text = (value or "").strip()
+        if not text:
+            raise serializers.ValidationError("模块名称不能为空")
+        return text
+
+    def validate_tools(self, value):
+        names = []
+        for raw in value or []:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            if not catalog_tool(text):
+                raise serializers.ValidationError(f"未登记的 MCP 工具：{text}")
+            if text not in names:
+                names.append(text)
+        if not names:
+            raise serializers.ValidationError("至少选择一个 MCP 接口")
+        return names
+
+    def validate_max_calls(self, value):
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return 8
+        return max(0, min(30, number))
+
+
+def catalog_tool(name):
+    """按名字取 MCP 工具元数据；未登记返回 None。"""
+    from apps.agents import catalog
+
+    return catalog.TOOL_BY_NAME.get(str(name or "").strip())
+

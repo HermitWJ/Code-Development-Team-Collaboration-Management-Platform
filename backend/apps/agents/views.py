@@ -18,11 +18,13 @@ from apps.agents import metrics as metrics_mod
 from apps.agents import runtime as runtime_mod
 from apps.agents import service as agent_service
 from apps.agents import spec as spec_mod
-from apps.agents.models import Agent, AgentStar
+from apps.agents.models import Agent, AgentStar, CapabilityModule, PromptTemplate
 from apps.agents.serializers import (
     AgentSerializer,
     AgentUpsertSerializer,
+    CapabilityModuleSerializer,
     PreviewSerializer,
+    PromptTemplateSerializer,
 )
 from apps.ai_review.providers import ProviderError
 from apps.common.exceptions import ApiError
@@ -150,6 +152,25 @@ class AgentListCreateView(TeamContextMixin, APIView):
         return Response(_serialize(agent, request.user), status=201)
 
 
+def _resolve_modules(team, module_ids):
+    """按 id 取团队能力模块并转成 Spec 结构；已停用/已删除的模块静默忽略。"""
+    ids = []
+    for raw in module_ids or []:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if value and value not in ids:
+            ids.append(value)
+    if not ids:
+        return []
+    rows = CapabilityModule.objects.filter(
+        team=team, id__in=ids, enabled=True
+    )
+    by_id = {row.id: row for row in rows}
+    return [by_id[item].as_spec_module() for item in ids if item in by_id]
+
+
 def _apply(agent, data):
     for key in (
         "name",
@@ -191,18 +212,23 @@ def _apply(agent, data):
             }
         )
         spec_raw["model"] = model
-        # 只传 prompt（旧调用方）：prompt 是「补充要求」或完整提示词，
-        # 交给归一化层重新判定，不能沿用旧 spec 里的 instructions
-        spec_raw.pop("instructions", None)
-        if agent.prompt and not spec_raw.get("team_prompt"):
-            spec_raw["team_prompt"] = agent.prompt
+        # 只有显式改了 prompt 才按「补充要求」重新判定；仅切模块时保留原
+        # instructions，避免一次模块勾选把智能体的提示词整体重写
+        if "prompt" in data:
+            spec_raw.pop("instructions", None)
+            if agent.prompt and not spec_raw.get("team_prompt"):
+                spec_raw["team_prompt"] = agent.prompt
     # 用户清空指令时，必须把旧 team_prompt 一起清掉，否则会被旧值粘住
     if "prompt" in data:
         if agent.prompt:
             spec_raw["team_prompt"] = agent.prompt
         else:
             spec_raw.pop("team_prompt", None)
-    agent_service.apply_spec_to_agent(agent, spec_raw)
+    # 能力模块引用：以 module_ids 为准重新解析，模块提示词升级后保存即生效
+    modules = None
+    if "module_ids" in data:
+        modules = _resolve_modules(agent.team, data["module_ids"])
+    agent_service.apply_spec_to_agent(agent, spec_raw, modules=modules)
 
 
 class AgentDetailView(TeamContextMixin, APIView):
@@ -504,6 +530,198 @@ class AgentInvocationListView(TeamContextMixin, APIView):
                 ]
             }
         )
+
+
+class AgentCatalogView(TeamContextMixin, APIView):
+    """配置类页面共用的元数据：MCP 接口、能力包、场景与团队能力模块。"""
+
+    permission_classes = [IsAuthenticated, IsTeamMember]
+
+    def get(self, request, team_id):
+        team, membership = self.get_team_context(request)
+        modules = CapabilityModule.objects.filter(team=team, enabled=True)
+        return Response(
+            {
+                "tools": agent_service.tools_catalog(),
+                "tool_packs": agent_service.tool_packs(),
+                "modules": CapabilityModuleSerializer(modules, many=True).data,
+                "scenes": [
+                    {
+                        "value": item["value"],
+                        "label": item["label"],
+                        "summary": item["summary"],
+                        "prompt_template": spec_mod.prompt_template_for(
+                            item["value"]
+                        ),
+                    }
+                    for item in spec_mod.SCENE_PRESETS
+                ],
+                "contracts": spec_mod.OUTPUT_CONTRACTS,
+                "tool_modes": spec_mod.TOOL_MODES,
+                "runtimes": spec_mod.RUNTIMES,
+                "mcp_endpoint": runtime_mod.mcp_public_endpoint(),
+                "can_manage": membership.role in MANAGE_ROLES,
+            }
+        )
+
+
+class PromptTemplateListCreateView(TeamContextMixin, APIView):
+    """系统提示词模板库：成员可读，负责人可维护。"""
+
+    permission_classes = [IsAuthenticated, IsTeamMember]
+
+    def get(self, request, team_id):
+        team, membership = self.get_team_context(request)
+        rows = PromptTemplate.objects.filter(team=team).select_related("created_by")
+        keyword = (request.query_params.get("q") or "").strip()
+        if keyword:
+            rows = rows.filter(
+                Q(name__icontains=keyword)
+                | Q(description__icontains=keyword)
+                | Q(content__icontains=keyword)
+            )
+        scene = (request.query_params.get("scene") or "").strip()
+        if scene:
+            rows = rows.filter(scene=scene)
+        return Response(
+            {
+                "results": PromptTemplateSerializer(rows, many=True).data,
+                "can_manage": membership.role in MANAGE_ROLES,
+                "scenes": [
+                    {
+                        "value": item["value"],
+                        "label": item["label"],
+                        "summary": item["summary"],
+                        "prompt_template": spec_mod.prompt_template_for(
+                            item["value"]
+                        ),
+                    }
+                    for item in spec_mod.SCENE_PRESETS
+                ],
+            }
+        )
+
+    def post(self, request, team_id):
+        team, _ = self.get_team_context(request, required_roles=MANAGE_ROLES)
+        serializer = PromptTemplateSerializer(data=request.data)
+        if not serializer.is_valid():
+            raise ApiError(400, "INVALID_PARAM", "模板配置不合法", serializer.errors)
+        name = serializer.validated_data["name"]
+        if PromptTemplate.objects.filter(team=team, name=name).exists():
+            raise ApiError(400, "PROMPT_TEMPLATE_TAKEN", "该团队已有同名模板")
+        row = serializer.save(team=team, created_by=request.user)
+        return Response(PromptTemplateSerializer(row).data, status=201)
+
+
+class PromptTemplateDetailView(TeamContextMixin, APIView):
+    permission_classes = [IsAuthenticated, IsTeamMember]
+
+    def _get(self, team, template_id):
+        row = PromptTemplate.objects.filter(id=template_id, team=team).first()
+        if row is None:
+            raise ApiError(404, "PROMPT_TEMPLATE_NOT_FOUND", "模板不存在")
+        return row
+
+    def get(self, request, team_id, template_id):
+        team, _ = self.get_team_context(request)
+        return Response(
+            PromptTemplateSerializer(self._get(team, template_id)).data
+        )
+
+    def patch(self, request, team_id, template_id):
+        team, _ = self.get_team_context(request, required_roles=MANAGE_ROLES)
+        row = self._get(team, template_id)
+        serializer = PromptTemplateSerializer(
+            instance=row, data=request.data, partial=True
+        )
+        if not serializer.is_valid():
+            raise ApiError(400, "INVALID_PARAM", "模板配置不合法", serializer.errors)
+        name = serializer.validated_data.get("name")
+        if name and PromptTemplate.objects.filter(team=team, name=name).exclude(
+            id=row.id
+        ).exists():
+            raise ApiError(400, "PROMPT_TEMPLATE_TAKEN", "该团队已有同名模板")
+        row = serializer.save()
+        return Response(PromptTemplateSerializer(row).data)
+
+    def delete(self, request, team_id, template_id):
+        team, _ = self.get_team_context(request, required_roles=MANAGE_ROLES)
+        self._get(team, template_id).delete()
+        return Response(status=204)
+
+
+class CapabilityModuleListCreateView(TeamContextMixin, APIView):
+    """能力模块：从现有 MCP 接口里选一组，配一段说明，供智能体引用。"""
+
+    permission_classes = [IsAuthenticated, IsTeamMember]
+
+    def get(self, request, team_id):
+        team, membership = self.get_team_context(request)
+        rows = CapabilityModule.objects.filter(team=team).select_related(
+            "created_by"
+        )
+        keyword = (request.query_params.get("q") or "").strip()
+        if keyword:
+            rows = rows.filter(
+                Q(name__icontains=keyword) | Q(summary__icontains=keyword)
+            )
+        if request.query_params.get("enabled") in ("1", "true"):
+            rows = rows.filter(enabled=True)
+        return Response(
+            {
+                "results": CapabilityModuleSerializer(rows, many=True).data,
+                "can_manage": membership.role in MANAGE_ROLES,
+                "tool_packs": agent_service.tool_packs(),
+                "tools": agent_service.tools_catalog(),
+                "mcp_endpoint": runtime_mod.mcp_public_endpoint(),
+            }
+        )
+
+    def post(self, request, team_id):
+        team, _ = self.get_team_context(request, required_roles=MANAGE_ROLES)
+        serializer = CapabilityModuleSerializer(data=request.data)
+        if not serializer.is_valid():
+            raise ApiError(400, "INVALID_PARAM", "模块配置不合法", serializer.errors)
+        name = serializer.validated_data["name"]
+        if CapabilityModule.objects.filter(team=team, name=name).exists():
+            raise ApiError(400, "MODULE_NAME_TAKEN", "该团队已有同名能力模块")
+        row = serializer.save(team=team, created_by=request.user)
+        return Response(CapabilityModuleSerializer(row).data, status=201)
+
+
+class CapabilityModuleDetailView(TeamContextMixin, APIView):
+    permission_classes = [IsAuthenticated, IsTeamMember]
+
+    def _get(self, team, module_id):
+        row = CapabilityModule.objects.filter(id=module_id, team=team).first()
+        if row is None:
+            raise ApiError(404, "MODULE_NOT_FOUND", "能力模块不存在")
+        return row
+
+    def get(self, request, team_id, module_id):
+        team, _ = self.get_team_context(request)
+        return Response(CapabilityModuleSerializer(self._get(team, module_id)).data)
+
+    def patch(self, request, team_id, module_id):
+        team, _ = self.get_team_context(request, required_roles=MANAGE_ROLES)
+        row = self._get(team, module_id)
+        serializer = CapabilityModuleSerializer(
+            instance=row, data=request.data, partial=True
+        )
+        if not serializer.is_valid():
+            raise ApiError(400, "INVALID_PARAM", "模块配置不合法", serializer.errors)
+        name = serializer.validated_data.get("name")
+        if name and CapabilityModule.objects.filter(team=team, name=name).exclude(
+            id=row.id
+        ).exists():
+            raise ApiError(400, "MODULE_NAME_TAKEN", "该团队已有同名能力模块")
+        row = serializer.save()
+        return Response(CapabilityModuleSerializer(row).data)
+
+    def delete(self, request, team_id, module_id):
+        team, _ = self.get_team_context(request, required_roles=MANAGE_ROLES)
+        self._get(team, module_id).delete()
+        return Response(status=204)
 
 
 class McpEndpointView(APIView):

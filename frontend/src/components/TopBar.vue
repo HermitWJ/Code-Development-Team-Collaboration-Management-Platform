@@ -24,7 +24,7 @@ const roleLabel = computed(
 
 function openTeamSettings() {
   const teamId = teamStore.currentTeamId || teamStore.teams[0]?.id || 0
-  router.push({ name: 'team-settings', params: { teamId } })
+  router.push({ name: 'workbench', params: { teamId }, query: { tab: 'team' } })
 }
 
 async function logout() {

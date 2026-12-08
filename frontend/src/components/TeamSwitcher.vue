@@ -15,14 +15,15 @@ async function pick(team) {
   await teamStore.switchTeam(team.id, { reload: false })
   // 团队切换后项目列表必须重拉，项目 ID 是全局唯一的
   await projectStore.loadProjects(team.id)
-  router.push({ name: 'dashboard', params: { teamId: team.id } })
+  router.push({ name: 'workbench', params: { teamId: team.id } })
 }
 
 function createTeam() {
   open.value = false
   router.push({
-    name: 'team-settings',
+    name: 'workbench',
     params: { teamId: teamStore.currentTeamId || 0 },
+    query: { tab: 'team' },
   })
 }
 </script>

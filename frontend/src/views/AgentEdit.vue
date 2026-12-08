@@ -95,6 +95,31 @@ const loading = ref(false)
 const presets = ref({})
 const envKeyAvailable = ref(false)
 const defaultInstructions = ref('')
+// 模块化配置：能力模块与团队提示词模板在保存时按 id 引用
+const availableModules = ref([])
+const promptTemplates = ref([])
+const moduleIds = ref([])
+const templatePick = ref('')
+
+const moduleToolNames = computed(() => {
+  const names = new Set()
+  for (const module of availableModules.value) {
+    if (!moduleIds.value.includes(module.id)) continue
+    for (const name of module.tools || []) names.add(name)
+  }
+  return names
+})
+const selectedModules = computed(() =>
+  availableModules.value.filter((module) => moduleIds.value.includes(module.id))
+)
+const authorizedCount = computed(() => {
+  const names = new Set([
+    ...(runtimeForm.toolMode === 'none' ? [] : runtimeForm.toolAllow),
+    ...moduleToolNames.value,
+  ])
+  return names.size
+})
+
 const modelOptions = computed(() => {
   const list = presets.value[form.provider]?.models || []
   if (form.model && !list.includes(form.model)) return [form.model, ...list]
@@ -200,6 +225,19 @@ async function loadMeta() {
     presets.value = {}
     initPacks()
   }
+  await loadConfigAssets()
+}
+
+// 团队沉淀的配置资产：能力模块与提示词模板；加载失败不阻断智能体编辑
+async function loadConfigAssets() {
+  const [modules, templates] = await Promise.allSettled([
+    agentApi.modules.list(teamId.value, { enabled: '1' }),
+    agentApi.promptTemplates.list(teamId.value),
+  ])
+  availableModules.value =
+    modules.status === 'fulfilled' ? modules.value.results || [] : []
+  promptTemplates.value =
+    templates.status === 'fulfilled' ? templates.value.results || [] : []
 }
 
 const previewInput = ref('')
@@ -240,6 +278,11 @@ function fillForm(row) {
   runtimeForm.maxSteps = limits.max_steps ?? 12
   runtimeForm.timeout = limits.timeout_seconds ?? 300
   runtimeForm.tokenBudget = limits.token_budget ?? 60000
+  // 能力模块：以 spec.modules 的 id 回显；旧数据没有 modules 时为空
+  moduleIds.value = (spec.modules || [])
+    .map((item) => Number(item.id) || 0)
+    .filter(Boolean)
+  templatePick.value = ''
   remoteDirty.value = row.has_unpublished_changes !== false
   initPacks()
   markClean()
@@ -265,6 +308,38 @@ function clearPrompt() {
   if (form.prompt.trim() && !window.confirm('确定清空系统提示词吗？')) return
   form.prompt = ''
 }
+
+// 从团队模板库插入：模板是完整的系统提示词，插入即替换
+function applyLibraryTemplate() {
+  const id = Number(templatePick.value) || 0
+  if (!id) return
+  const row = promptTemplates.value.find((item) => item.id === id)
+  if (!row) return
+  if (
+    form.prompt.trim() &&
+    !window.confirm(`将用「${row.name}」覆盖当前系统提示词，继续？`)
+  ) {
+    templatePick.value = ''
+    return
+  }
+  form.prompt = row.content || ''
+  templatePick.value = ''
+  toast.notify(`已套用模板「${row.name}」`, { tone: 'success' })
+}
+
+// 能力模块：只记引用 id，保存时由后端把工具与模块提示词并入规格
+function isModuleSelected(id) {
+  return moduleIds.value.includes(id)
+}
+
+function toggleModule(module) {
+  if (isModuleSelected(module.id)) {
+    moduleIds.value = moduleIds.value.filter((item) => item !== module.id)
+  } else {
+    moduleIds.value = [...moduleIds.value, module.id]
+  }
+}
+
 
 function snapshot() {
   return JSON.stringify(payload())
@@ -328,6 +403,7 @@ function payload() {
     note: form.note.trim(),
     runtime: runtimeForm.runtime,
     platform_endpoint: runtimeForm.platformEndpoint.trim(),
+    module_ids: [...moduleIds.value],
     spec: {
       scene: form.kind,
       instructions: form.prompt,
@@ -575,13 +651,17 @@ function packNames(pack) {
   return (pack.tools || []).map((item) => item.name)
 }
 
+function toolEnabled(name) {
+  return runtimeForm.toolAllow.includes(name) || moduleToolNames.value.has(name)
+}
+
 function packSelectedCount(pack) {
-  return packNames(pack).filter((name) => runtimeForm.toolAllow.includes(name)).length
+  return packNames(pack).filter((name) => toolEnabled(name)).length
 }
 
 function packAllSelected(pack) {
   const names = packNames(pack)
-  return names.length > 0 && names.every((name) => runtimeForm.toolAllow.includes(name))
+  return names.length > 0 && names.every((name) => toolEnabled(name))
 }
 
 function packPartial(pack) {
@@ -763,6 +843,22 @@ onMounted(async () => {
           这是当前智能体自己的角色设定，新建时留空；不会套用其他智能体的提示词。
           预置场景可点「套用模板」起手，再按团队要求修改。
         </p>
+        <div v-if="promptTemplates.length" class="template-bar">
+          <span class="u-label">团队模板</span>
+          <select v-model="templatePick" class="underline-select template-bar__pick">
+            <option value="">选择模板库里的提示词…</option>
+            <option v-for="item in promptTemplates" :key="item.id" :value="item.id">
+              {{ item.name }}（{{ item.scene_label || '通用' }}）
+            </option>
+          </select>
+          <button
+            class="btn btn--sm"
+            :disabled="!templatePick"
+            @click="applyLibraryTemplate"
+          >
+            插入
+          </button>
+        </div>
         <textarea
           v-model="form.prompt"
           class="prompt-input"
@@ -921,6 +1017,56 @@ onMounted(async () => {
     </div>
 
     <div v-else-if="tab === 'runtime'" class="panel-grid">
+      <section class="pane pane--modules">
+        <div class="pane__head">
+          <h2 class="card__title">能力模块</h2>
+          <span class="u-label">
+            {{ selectedModules.length }} / {{ availableModules.length }} 已启用
+          </span>
+        </div>
+        <p class="field__hint">
+          模块把「一组 MCP 接口 + 一段使用说明」打包；勾选后工具与说明随保存并入规格，
+          不必再逐个勾工具、逐段写提示词。
+        </p>
+        <div v-if="availableModules.length" class="module-grid">
+          <label
+            v-for="mod in availableModules"
+            :key="mod.id"
+            class="module-card"
+            :class="{ 'is-on': isModuleSelected(mod.id) }"
+          >
+            <input
+              type="checkbox"
+              :checked="isModuleSelected(mod.id)"
+              @change="toggleModule(mod)"
+            />
+            <span class="module-card__body">
+              <span class="module-card__name">
+                {{ mod.name }}
+                <span class="u-label">{{ mod.tool_count }} 个接口</span>
+              </span>
+              <span class="module-card__desc">{{ mod.summary || '没有说明' }}</span>
+              <span class="module-card__tools">
+                <span
+                  v-for="item in mod.tool_items"
+                  :key="item.name"
+                  class="module-chip"
+                >
+                  {{ item.title }}
+                </span>
+              </span>
+            </span>
+          </label>
+        </div>
+        <div v-else class="field__hint">
+          还没有能力模块。<router-link
+            :to="{ name: 'capability-modules', params: { teamId } }"
+          >
+            去「能力模块」按 MCP 接口组装一个 →
+          </router-link>
+        </div>
+      </section>
+
       <section class="pane">
         <div class="pane__head">
           <h2 class="card__title">执行位置</h2>
@@ -986,7 +1132,7 @@ onMounted(async () => {
           <h2 class="card__title">工具授权</h2>
           <div class="pane__head-ops">
             <span class="u-label">
-              {{ runtimeForm.toolMode === 'none' ? 0 : runtimeForm.toolAllow.length }}
+              {{ runtimeForm.toolMode === 'none' ? 0 : authorizedCount }}
               / {{ meta.tools.length }}
             </span>
             <template v-if="toolPacks.length > 1">
@@ -1058,14 +1204,23 @@ onMounted(async () => {
               >
                 <input
                   type="checkbox"
-                  :checked="runtimeForm.toolAllow.includes(tool.name)"
-                  :disabled="runtimeForm.toolMode === 'none'"
+                  :checked="
+                    runtimeForm.toolAllow.includes(tool.name) ||
+                    moduleToolNames.has(tool.name)
+                  "
+                  :disabled="
+                    runtimeForm.toolMode === 'none' ||
+                    moduleToolNames.has(tool.name)
+                  "
                   @change="toggleTool(tool.name)"
                 />
                 <span class="tool-row__body">
                   <span class="tool-row__name">
                     {{ tool.title }}
                     <span class="u-label u-mono">{{ tool.name }}</span>
+                    <span v-if="moduleToolNames.has(tool.name)" class="u-label module-tag">
+                      模块提供
+                    </span>
                   </span>
                   <span class="tool-row__desc" :title="tool.description">
                     {{ tool.description }}
@@ -1914,6 +2069,66 @@ onMounted(async () => {
   font-size: var(--fs-label);
   line-height: 1.7;
 }
+
+.template-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+  border: 1px dashed var(--line-base);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+}
+.template-bar__pick { flex: 1; min-width: 0; font-size: var(--fs-label); }
+.pane--modules { grid-column: 1 / -1; }
+.module-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+.module-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg-sunken) 50%, transparent);
+  cursor: pointer;
+  transition: border-color var(--t-hover) var(--ease-standard),
+    background-color var(--t-hover) var(--ease-standard);
+}
+.module-card:hover { border-color: var(--line-lit); }
+.module-card.is-on {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-grad-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.module-card > input { margin-top: 3px; flex: 0 0 auto; }
+.module-card__body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.module-card__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-label);
+  font-weight: 600;
+}
+.module-card__desc {
+  color: var(--ink-3);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.module-card__tools { display: flex; flex-wrap: wrap; gap: 4px; }
+.module-chip {
+  padding: 0 5px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+  font-size: 10px;
+}
+.module-tag { color: var(--accent); }
 
 @media (max-width: 1200px) {
   .editor { grid-template-columns: 1fr; }

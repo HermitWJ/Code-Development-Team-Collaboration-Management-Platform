@@ -246,6 +246,114 @@ class AgentStar(models.Model):
         return f"{self.agent_id}:{self.user_id}"
 
 
+class PromptTemplate(models.Model):
+    """团队系统提示词模板：智能体配置时的可复用起手稿。
+
+    与「场景预置模板」的区别：预置模板写在代码里，只提供默认建议；
+    本表是团队自己的资产，可增删改，编辑智能体时按场景筛选套用。
+    """
+
+    team = models.ForeignKey(
+        "teams.Team", on_delete=models.CASCADE, related_name="prompt_templates"
+    )
+    name = models.CharField(max_length=64)
+    # 场景只做归类与筛选，不构成白名单：允许自定义场景名
+    scene = models.CharField(max_length=32, blank=True, default="")
+    description = models.CharField(max_length=200, blank=True, default="")
+    content = models.TextField(blank=True, default="")
+    tags = models.JSONField(default=list, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_prompt_templates",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "agent_prompt_template"
+        ordering = ["scene", "name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["team", "name"], name="uk_prompt_template_team_name"
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["team", "scene"], name="idx_prompt_template_team_scene"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.team_id}:{self.name}"
+
+
+class CapabilityModule(models.Model):
+    """能力模块：把若干 MCP 工具 + 一段角色补充，打包成一个可复用的功能块。
+
+    智能体配置不再逐个勾工具、逐段写提示词，而是引用若干模块；运行时把
+    模块的工具并入白名单、模块提示词并入系统提示词。目标是让「新建一个
+    智能体」变成选模块，而不是每次从零配一遍。
+    """
+
+    team = models.ForeignKey(
+        "teams.Team", on_delete=models.CASCADE, related_name="capability_modules"
+    )
+    name = models.CharField(max_length=64)
+    slug = models.CharField(max_length=32, blank=True, default="")
+    summary = models.CharField(max_length=200, blank=True, default="")
+    # 模块自带的一段提示词：写清楚「这个模块要求模型怎么用这些工具」
+    prompt = models.TextField(blank=True, default="")
+    # 只存 MCP 工具名；保存时按 catalog.TOOL_BY_NAME 校验，废弃工具自动剔除
+    tools = models.JSONField(default=list, blank=True)
+    max_calls = models.PositiveSmallIntegerField(default=8)
+    enabled = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_capability_modules",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "agent_capability_module"
+        ordering = ["name", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["team", "name"], name="uk_capability_module_team_name"
+            )
+        ]
+        indexes = [
+            models.Index(fields=["team", "enabled"], name="idx_module_team_enabled")
+        ]
+
+    def __str__(self):
+        return f"{self.team_id}:{self.name}"
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            import uuid
+
+            self.slug = f"mod-{uuid.uuid4().hex[:8]}"
+        super().save(*args, **kwargs)
+
+    def as_spec_module(self):
+        """转成 Spec.modules 里的一项（发布快照会固化成这个结构）。"""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "slug": self.slug,
+            "prompt": self.prompt or "",
+            "tools": list(self.tools or []),
+            "max_calls": self.max_calls,
+        }
+
+
 class AgentVersion(models.Model):
     """发布快照：规格一旦发布就不可变，运行侧按版本钉住。
 

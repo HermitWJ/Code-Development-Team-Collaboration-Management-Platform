@@ -21,6 +21,11 @@ const team = useTeamStore()
 const project = useProjectStore()
 const toast = useToastStore()
 
+// 工作台把看板作为页签嵌入，标题与面包屑由工作台统一提供
+defineProps({
+  embedded: { type: Boolean, default: false },
+})
+
 const stats = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -132,8 +137,8 @@ const hoverRow = computed(
 </script>
 
 <template>
-  <div class="board">
-    <div class="board__head">
+  <div class="board" :class="{ 'is-embedded': embedded }">
+    <div v-if="!embedded" class="board__head">
       <div>
         <nav class="u-label board__crumb">协作平台 / 工作台 / 工作看板</nav>
         <h1 class="display">工作看板</h1>
@@ -153,7 +158,16 @@ const hoverRow = computed(
         </button>
       </div>
     </div>
-    <div class="board__rule"></div>
+    <div v-if="embedded" class="board__bar">
+      <div class="board__scope">
+        <span class="u-label">项目</span>
+        <span class="board__project">{{ project.currentProject?.name || '未选择' }}</span>
+      </div>
+      <button class="btn btn--sm" :disabled="loading" @click="load">
+        {{ loading ? '刷新中…' : '刷新数据' }}
+      </button>
+    </div>
+    <div v-if="!embedded" class="board__rule"></div>
 
     <div v-if="error" class="state-block">
       <div class="state-block__title">看板没能加载</div>
@@ -319,11 +333,19 @@ const hoverRow = computed(
         <section class="card">
           <div class="card__head">
             <h2 class="card__title">03 / 成员负载</h2>
-            <span class="u-label">未分配 {{ stats.unassigned }} 条</span>
+            <span class="u-label">未分配 {{ stats.unassigned }} 条 · 我在最前</span>
           </div>
           <div v-if="stats.member_load.length" class="bars">
-            <div v-for="row in stats.member_load" :key="row.user.id" class="bar-row">
-              <div class="bar-row__name">{{ row.user.display_name }}</div>
+            <div
+              v-for="row in stats.member_load"
+              :key="row.user.id"
+              class="bar-row"
+              :class="{ 'is-me': row.is_me }"
+            >
+              <div class="bar-row__name">
+                {{ row.user.display_name }}
+                <span v-if="row.is_me" class="bar-row__me">我</span>
+              </div>
               <div class="bar-row__track">
                 <span
                   class="bar-row__fill"
@@ -467,6 +489,11 @@ const hoverRow = computed(
   margin: 0 auto;
   padding: var(--space-12) var(--margin) var(--space-16);
 }
+/* 嵌入工作台页签时去掉重复的页边距与标题区 */
+.board.is-embedded {
+  max-width: none;
+  padding: 0;
+}
 .board__head {
   display: flex;
   align-items: flex-end;
@@ -488,6 +515,14 @@ const hoverRow = computed(
   text-align: right;
 }
 .board__project { font-weight: 600; }
+/* 嵌入工作台时的精简工具栏：保留项目上下文与刷新 */
+.board__bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
 .board__rule {
   height: 1px;
   margin-bottom: var(--space-8);
@@ -671,11 +706,34 @@ const hoverRow = computed(
 .bars { display: flex; flex-direction: column; gap: var(--space-3); }
 .bar-row {
   display: grid;
-  grid-template-columns: 72px 1fr auto;
+  grid-template-columns: 96px 1fr auto;
   align-items: center;
   gap: var(--space-3);
 }
-.bar-row__name { font-size: var(--fs-body); }
+.bar-row__name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--fs-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bar-row.is-me .bar-row__name { color: var(--ink); font-weight: 600; }
+.bar-row.is-me .bar-row__track {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.bar-row__me {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: var(--radius-pill);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 15px;
+}
+
 .bar-row__track {
   height: 8px;
   overflow: hidden;
