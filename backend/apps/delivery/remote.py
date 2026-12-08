@@ -39,6 +39,7 @@ get "OS_LIKE=$( . /etc/os-release 2>/dev/null; printf '%s' "${ID_LIKE:-}" )"
 get "KERNEL=$(uname -sr)"
 get "ARCH=$(uname -m)"
 get "WHOAMI=$(id -un)"
+get "RUN_USER=$(id -un)"
 if command -v dnf >/dev/null 2>&1; then PM=dnf
 elif command -v yum >/dev/null 2>&1; then PM=yum
 elif command -v apt-get >/dev/null 2>&1; then PM=apt-get
@@ -361,6 +362,9 @@ def _checks_from_facts(facts, family=None, server=None):
         )
     if server is not None:
         checks.append(_repo_check(facts, server))
+        owner_check = _owner_check(facts)
+        if owner_check is not None:
+            checks.append(owner_check)
         checks.append(
             {
                 "key": "deploy_script",
@@ -379,9 +383,10 @@ def _probe_script(server):
         f"{server.deploy_dir.rstrip('/')}/skill/collab-deploy/scripts/deploy.sh"
     )
     return PROBE_SCRIPT + f"""
-get "REPO_ROOT=$(git -C {work_root} rev-parse --show-toplevel 2>/dev/null || echo none)"
-get "REPO_REMOTE=$(git -C {work_root} config --get remote.origin.url 2>/dev/null || echo none)"
-get "REPO_BRANCH=$(git -C {work_root} rev-parse --abbrev-ref HEAD 2>/dev/null || echo none)"
+get "DIR_OWNER=$(stat -c %U {work_root} 2>/dev/null || echo none)"
+get "REPO_ROOT=$(git -c safe.directory='*' -C {work_root} rev-parse --show-toplevel 2>/dev/null || echo none)"
+get "REPO_REMOTE=$(git -c safe.directory='*' -C {work_root} config --get remote.origin.url 2>/dev/null || echo none)"
+get "REPO_BRANCH=$(git -c safe.directory='*' -C {work_root} rev-parse --abbrev-ref HEAD 2>/dev/null || echo none)"
 get "DEPLOY_SCRIPT=$(test -f {script_path} && echo yes || echo no)"
 """
 
@@ -393,16 +398,56 @@ def _normalize_repo(url):
     return text
 
 
+def _owner_check(facts):
+    """代码目录属主与登录用户不一致时提前告警。
+
+    发版脚本会自动 sudo 切换到属主身份，但如果登录用户没有免密 sudo，
+    切换会失败——与其等到发版中途报 Permission denied，不如连接时就提示。
+    """
+    owner = (facts.get("DIR_OWNER") or "none").strip()
+    run_user = (facts.get("RUN_USER") or "").strip()
+    if owner in ("", "none") or not run_user:
+        return None
+    if owner == run_user or run_user == "root":
+        return {
+            "key": "owner",
+            "label": "代码目录属主",
+            "status": "ok",
+            "value": owner,
+            "hint": "与登录用户一致",
+        }
+    if facts.get("SUDO") != "yes":
+        return {
+            "key": "owner",
+            "label": "代码目录属主",
+            "status": "missing",
+            "value": f"{owner}（登录用户 {run_user}）",
+            "hint": f"登录用户写不了代码目录且没有免密 sudo；请改用 {owner} 登录",
+        }
+    return {
+        "key": "owner",
+        "label": "代码目录属主",
+        "status": "warn",
+        "value": f"{owner}（登录用户 {run_user}）",
+        "hint": f"发版脚本会自动 sudo -u {owner} 执行，无需改配置",
+    }
+
+
 def _repo_check(facts, server):
     actual = facts.get("REPO_REMOTE", "none")
     expected = getattr(server, "repo_url", "") or ""
     if actual in ("", "none"):
+        hint = "初始化脚本加 --repo，或在该目录手工 git clone"
+        owner = (facts.get("DIR_OWNER") or "none").strip()
+        run_user = (facts.get("RUN_USER") or "").strip()
+        if owner not in ("", "none") and run_user and owner != run_user:
+            hint = f"目录属于 {owner}，登录用户 {run_user} 读不到；请改用 {owner} 登录"
         return {
             "key": "repo",
             "label": "代码检出",
             "status": "missing",
             "value": "未检出",
-            "hint": "初始化脚本加 --repo，或在该目录手工 git clone",
+            "hint": hint,
         }
     if expected and _normalize_repo(expected) != _normalize_repo(actual):
         return {
