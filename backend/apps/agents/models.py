@@ -76,8 +76,9 @@ class Agent(models.Model):
     business = models.CharField(max_length=64, blank=True, default="")
     # 角色设定 / 系统提示词：智能体之所以是"智能体"而不是"一套模型凭据"
     prompt = models.TextField(blank=True, default="")
+    # 16 位放不下 requirement_review 这类预置值，自定义场景也需要空间
     kind = models.CharField(
-        max_length=16, choices=KIND_CHOICES, default=KIND_CODE_REVIEW
+        max_length=32, choices=KIND_CHOICES, default=KIND_CODE_REVIEW
     )
     provider = models.CharField(
         max_length=24, choices=PROVIDER_CHOICES, default=PROVIDER_DEEPSEEK

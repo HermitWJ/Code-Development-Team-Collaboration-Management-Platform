@@ -119,7 +119,7 @@ def capabilities(team, kind=None):
                 "name": row.name,
                 "slug": row.slug,
                 "kind": row.kind,
-                "kind_label": row.get_kind_display(),
+                "kind_label": spec_mod.scene_label(row.kind),
                 "provider": row.provider,
                 "provider_label": row.get_provider_display(),
                 "model": row.model,
@@ -150,6 +150,8 @@ def build_spec(agent):
 def apply_spec_to_agent(agent, raw_spec):
     """把平台提交的规格归一化，并同步旧列（provider/model/prompt）保持兼容。"""
     raw = dict(raw_spec or {})
+    # 场景列是权威值：避免只改 kind 时旧 spec.scene 把提示词又拉回旧场景
+    raw["scene"] = getattr(agent, "kind", "") or spec_mod.SCENE_CODE_REVIEW
     # 页面上「指令」字段是团队 Prompt 的权威来源：它变了就以它为准，
     # 避免旧 spec 里的 team_prompt 覆盖新输入。
     if getattr(agent, "prompt", ""):
@@ -170,11 +172,12 @@ def apply_spec_to_agent(agent, raw_spec):
     agent.spec = normalized
     # 兼容旧字段：prompt 现在镜像完整系统提示词，旧调用方仍能读到
     agent.prompt = (normalized.get("instructions") or "")[:8000]
-    if model.get("provider") in [
-        value for value, _ in Agent.PROVIDER_CHOICES
-    ]:
-        agent.provider = model["provider"]
-    elif model.get("provider"):
+    # 服务商不做白名单收敛：自定义服务商只要兼容 OpenAI 协议就能用，
+    # 地址与密钥由用户自己填，保存时不改写用户的选择。
+    provider = str(model.get("provider") or "").strip()
+    if provider:
+        agent.provider = provider[:24]
+    elif not agent.provider:
         agent.provider = Agent.PROVIDER_OPENAI
     if model.get("base_url"):
         agent.base_url = model["base_url"]
@@ -200,6 +203,7 @@ def publish(agent, actor=None, note="", bump=None, major=None, minor=None):
     内容与当前版本完全一致且未显式指定新版本时，不制造空版本。
     """
     raw = dict(agent.spec or {})
+    raw["scene"] = agent.kind or spec_mod.SCENE_CODE_REVIEW
     if agent.prompt:
         raw["team_prompt"] = agent.prompt
     normalized = spec_mod.normalize_spec(
@@ -287,17 +291,23 @@ def mark_used(agent):
 
 
 def tools_catalog():
-    """平台配置页用：所有可授权工具及其作用域。"""
+    """平台配置页用：所有可授权工具及其作用域与所属能力包。"""
     return [
         {
             "name": item["name"],
             "title": item["title"],
             "description": item["description"],
             "scope": item["scope"],
+            "pack": item["pack"],
             "read_only": item["read_only"],
         }
         for item in catalog.TOOL_CATALOG
     ]
+
+
+def tool_packs():
+    """按功能类型聚合的工具包，配置页渲染为折叠卡片。"""
+    return catalog.tool_packs()
 
 
 # ---------------------------------------------------------------------------

@@ -10,7 +10,7 @@ MAX_TAGS = 5
 
 
 class AgentSerializer(serializers.ModelSerializer):
-    kind_label = serializers.CharField(source="get_kind_display", read_only=True)
+    kind_label = serializers.SerializerMethodField()
     provider_label = serializers.CharField(
         source="get_provider_display", read_only=True
     )
@@ -80,6 +80,10 @@ class AgentSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def get_kind_label(self, obj):
+        # 已知场景显示中文名，自定义场景原样回显
+        return spec_mod.scene_label(obj.kind)
 
     def get_owner(self, obj):
         user = obj.created_by
@@ -152,12 +156,13 @@ class AgentUpsertSerializer(serializers.Serializer):
     prompt = serializers.CharField(
         max_length=8000, required=False, allow_blank=True, default=""
     )
-    kind = serializers.ChoiceField(
-        choices=[value for value, _ in Agent.KIND_CHOICES],
-        default=Agent.KIND_CODE_REVIEW,
+    # 场景与服务商都是「建议值 + 自由输入」：预置选项只负责带出默认，
+    # 不构成白名单，最终以用户填写的内容为准。
+    kind = serializers.CharField(
+        max_length=32, required=False, allow_blank=True
     )
-    provider = serializers.ChoiceField(
-        choices=[value for value, _ in Agent.PROVIDER_CHOICES]
+    provider = serializers.CharField(
+        max_length=24, required=False, allow_blank=True
     )
     base_url = serializers.CharField(
         max_length=255, required=False, allow_blank=True, default=""
@@ -200,6 +205,14 @@ class AgentUpsertSerializer(serializers.Serializer):
                 "英文名只能用小写字母、数字与减号，以字母开头，3~16 位"
             )
         return text
+
+    def validate_kind(self, value):
+        text = (value or "").strip()
+        return text or Agent.KIND_CODE_REVIEW
+
+    def validate_provider(self, value):
+        text = (value or "").strip()
+        return text or Agent.PROVIDER_DEEPSEEK
 
     def validate_tags(self, value):
         items = []

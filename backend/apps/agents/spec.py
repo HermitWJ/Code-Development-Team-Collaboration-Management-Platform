@@ -20,6 +20,107 @@ SCENE_CODE_REVIEW = "code_review"
 SCENE_PR_ASSISTANT = "pr_assistant"
 SCENE_GENERAL = "general"
 
+# 接入场景只是「建议清单」，不是枚举白名单：页面允许输入任意场景名。
+# prompt_template 是可选模板，用户点击「套用模板」才写入，不自动灌入。
+SCENE_PRESETS = [
+    {
+        "value": SCENE_CODE_REVIEW,
+        "label": "代码评审",
+        "summary": "只评改动行的结构化评审，含需求覆盖、安全六类与缺陷冗余。",
+        "prompt_template": "",  # 代码评审模板较长，单独由 default_instructions 提供
+    },
+    {
+        "value": SCENE_PR_ASSISTANT,
+        "label": "PR 说明生成",
+        "summary": "根据变更集与需求单生成可直接粘贴的合并请求说明。",
+        "prompt_template": (
+            "你是 PR 说明生成助手。基于变更集、需求单与提交记录，"
+            "输出可直接粘贴到合并请求的说明。\n"
+            "要求：\n"
+            "1. 只描述本次变更，不评价未改动内容；\n"
+            "2. 结构固定为：变更目的、主要改动、影响范围、验证方式、风险与回滚；\n"
+            "3. 信息不足时明确写「未提供」，不要编造；\n"
+            "4. 输出 Markdown，不输出多余解释。"
+        ),
+    },
+    {
+        "value": "requirement_review",
+        "label": "需求评审",
+        "summary": "检查需求单的完整性、可测试性与边界，指出缺失的验收标准。",
+        "prompt_template": (
+            "你是需求评审助手。对照验收标准检查需求单的完整性、可测试性与边界。\n"
+            "要求：\n"
+            "1. 逐条指出缺失的验收标准、歧义表述与不可验证的描述；\n"
+            "2. 每条给出定位（章节或原文）与修改建议；\n"
+            "3. 不确定的结论标注「待确认」，不要臆测业务背景；\n"
+            "4. 结论按「阻断 / 建议 / 可选」分级。"
+        ),
+    },
+    {
+        "value": "test_generation",
+        "label": "测试用例生成",
+        "summary": "根据需求与变更产出覆盖正常、边界、异常与权限的用例。",
+        "prompt_template": (
+            "你是测试用例生成助手。根据需求单与变更内容产出可执行的测试用例。\n"
+            "要求：\n"
+            "1. 覆盖正常路径、边界值、异常输入与权限场景；\n"
+            "2. 每条用例包含前置条件、步骤、预期结果；\n"
+            "3. 只针对本次变更范围，不扩展到无关模块；\n"
+            "4. 输出 Markdown 表格。"
+        ),
+    },
+    {
+        "value": "incident_analysis",
+        "label": "故障分析",
+        "summary": "结合日志、变更与告警定位可能原因，区分已证实与推测。",
+        "prompt_template": (
+            "你是故障分析助手。根据日志、变更记录与告警信息定位可能原因。\n"
+            "要求：\n"
+            "1. 区分「已证实」与「推测」，推测必须写明依据；\n"
+            "2. 给出最小复现路径与验证方法；\n"
+            "3. 不输出未经证实的根因结论；\n"
+            "4. 结论按影响面、紧急程度、建议动作组织。"
+        ),
+    },
+    {
+        "value": "doc_assistant",
+        "label": "文档助手",
+        "summary": "根据给定材料撰写或修订技术文档，保持术语一致。",
+        "prompt_template": (
+            "你是文档助手。根据给定材料撰写或修订技术文档。\n"
+            "要求：\n"
+            "1. 保持术语与原文一致，不引入未出现的概念；\n"
+            "2. 结构清晰，先结论后细节；\n"
+            "3. 缺失信息标注「待补充」，不要编造；\n"
+            "4. 输出 Markdown。"
+        ),
+    },
+    {
+        "value": "data_analysis",
+        "label": "数据分析",
+        "summary": "按给定口径回答数据问题，说明假设与结论边界。",
+        "prompt_template": (
+            "你是数据分析助手。根据给定的数据与口径回答问题。\n"
+            "要求：\n"
+            "1. 先说明口径与假设，再给结论；\n"
+            "2. 区分相关性与因果性；\n"
+            "3. 数据不足时明确说明，不要外推；\n"
+            "4. 关键数字保留来源与计算方式。"
+        ),
+    },
+    {
+        "value": SCENE_GENERAL,
+        "label": "通用问答",
+        "summary": "不限定业务场景的通用助手，按团队 Prompt 自行定义角色。",
+        "prompt_template": (
+            "你是一名通用问答助手。回答要准确、简洁，先给结论再给依据。\n"
+            "信息不足时明确说明缺什么，不要编造事实。"
+        ),
+    },
+]
+
+SCENE_LABELS = {item["value"]: item["label"] for item in SCENE_PRESETS}
+
 CONTRACT_REVIEW_V1 = "review_v1"
 OUTPUT_CONTRACTS = [
     {"value": CONTRACT_REVIEW_V1, "label": "评审结论 v1（需求/安全/意见）"},
@@ -86,6 +187,22 @@ HARD_GUARDRAIL_NOTE = (
     "与「不确定就给 unknown」这两条硬规则。"
 )
 
+def scene_label(value):
+    """已知场景给中文名，自定义场景原样返回。"""
+    text = str(value or "").strip()
+    return SCENE_LABELS.get(text, text)
+
+
+def prompt_template_for(scene):
+    """场景的推荐提示词模板；没有登记则返回空串。"""
+    text = str(scene or "").strip()
+    if text == SCENE_CODE_REVIEW:
+        return BASE_REVIEW_INSTRUCTIONS
+    for item in SCENE_PRESETS:
+        if item["value"] == text:
+            return item["prompt_template"]
+    return ""
+
 MANDATORY_DENY_PATHS = (
     ".env",
     ".local.",
@@ -99,13 +216,16 @@ MANDATORY_DENY_PATHS = (
 
 
 def default_spec(scene=SCENE_CODE_REVIEW):
-    """场景默认规格：平台没配的项都从这里兜底。"""
+    """场景默认规格：平台没配的项都从这里兜底。
+
+    注意 instructions 默认留空：提示词属于「这个智能体自己的配置」，
+    不能把代码评审模板灌进其他场景的智能体。代码评审的硬规则由运行时
+    在 prompt 为空时兜底注入（见 orchestrator._system_prompt）。
+    """
     return {
         "schema_version": SCHEMA_VERSION,
         "scene": scene,
-        "instructions": (
-            BASE_REVIEW_INSTRUCTIONS if scene == SCENE_CODE_REVIEW else ""
-        ),
+        "instructions": "",
         "model": {
             "provider": "",
             "base_url": "",
@@ -157,19 +277,23 @@ def _is_full_instructions(text):
     return "你是一名严谨的代码评审员" in text or "输出格式：" in text
 
 
-def _compose_instructions(raw_instructions, legacy_prompt):
+def _compose_instructions(raw_instructions, legacy_prompt, scene=SCENE_CODE_REVIEW):
     """确定最终系统提示词：
 
     1. 平台显式保存的 instructions 拥有最高优先级，按原文使用；
     2. 旧数据只有 prompt 时：如果它本身是完整提示词就直接用，否则按
-       「基础模板 + 团队补充」拼一次，保证迁移后行为不变。
+       「基础模板 + 团队补充」拼一次，保证迁移后行为不变；
+    3. 两者都为空时保持空串——不把评审模板塞给其他场景的智能体。
     """
     explicit = (raw_instructions or "").strip()
     if explicit:
         return explicit[:MAX_INSTRUCTIONS]
     legacy = (legacy_prompt or "").strip()
     if not legacy:
-        return BASE_REVIEW_INSTRUCTIONS
+        return ""
+    if scene != SCENE_CODE_REVIEW:
+        # 非评审场景不叠加评审硬规则，团队写什么就用什么
+        return legacy[:MAX_INSTRUCTIONS]
     if _is_full_instructions(legacy):
         return legacy[:MAX_INSTRUCTIONS]
     return (
@@ -179,7 +303,6 @@ def _compose_instructions(raw_instructions, legacy_prompt):
         + legacy[:4000]
         + HARD_GUARDRAIL_NOTE
     )[:MAX_INSTRUCTIONS]
-
 
 def normalize_spec(raw, scene=SCENE_CODE_REVIEW, legacy_prompt=""):
     """把任意输入压成一份完整、有界、可执行的规格。"""
@@ -195,6 +318,7 @@ def normalize_spec(raw, scene=SCENE_CODE_REVIEW, legacy_prompt=""):
     data["instructions"] = _compose_instructions(
         source.get("instructions"),
         team_prompt,
+        scene=data["scene"],
     )
 
     model = source.get("model") if isinstance(source.get("model"), dict) else {}
