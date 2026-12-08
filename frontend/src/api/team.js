@@ -34,4 +34,10 @@ export const teamApi = {
     request('/platform/team-admin-keys/', { method: 'POST' }),
   revokeAdminKey: (keyId) =>
     request(`/platform/team-admin-keys/${keyId}/`, { method: 'DELETE' }),
+  platformTeams: () => request('/platform/teams/'),
+  transferOwner: (teamId, userId) =>
+    request(`/platform/teams/${teamId}/owner/`, {
+      method: 'POST',
+      data: { user_id: userId },
+    }),
 }

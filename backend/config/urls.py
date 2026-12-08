@@ -16,6 +16,7 @@ from apps.stories.views import (
     ProjectDetailView,
     ProjectListCreateView,
 )
+from apps.teams.views import PlatformTeamListView, PlatformTeamOwnerView
 
 urlpatterns = [
     path("api/v1/auth/", include("apps.accounts.urls")),
@@ -64,6 +65,17 @@ urlpatterns = [
         "api/v1/platform/team-admin-keys/<int:key_id>/",
         PlatformTeamAdminKeyDetailView.as_view(),
         name="platform-team-admin-key-detail",
+    ),
+    # 平台超管：团队概览与管理员转让
+    path(
+        "api/v1/platform/teams/",
+        PlatformTeamListView.as_view(),
+        name="platform-teams",
+    ),
+    path(
+        "api/v1/platform/teams/<int:team_id>/owner/",
+        PlatformTeamOwnerView.as_view(),
+        name="platform-team-owner",
     ),
     # 站内通知：个人级，不按团队隔离
     path("api/v1/notifications/", include("apps.notifications.urls")),

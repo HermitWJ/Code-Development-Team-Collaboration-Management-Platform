@@ -66,8 +66,7 @@ export const PRIORITY_TONES = {
 }
 
 export const ROLE_LABELS = {
-  owner: '创建者',
-  admin: '管理员',
+  owner: '管理员',
   acceptor: '验收负责人',
   member: '成员',
 }
@@ -106,10 +105,10 @@ export const SEVERITY_OPTIONS = Object.entries(SEVERITY_LABELS).map(
   ([value, label]) => ({ value, label })
 )
 
+// 团队管理员（owner）唯一，不参与分配；可分配的只有这两类
 export const ASSIGNABLE_ROLES = [
   { value: 'member', label: '成员' },
   { value: 'acceptor', label: '验收负责人' },
-  { value: 'admin', label: '管理员' },
 ]
 
 export const STORY_TYPES = [

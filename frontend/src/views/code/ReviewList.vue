@@ -40,7 +40,7 @@ const createForm = ref({ branch_name: '', story_id: '', assignee_id: '' })
 // 评审对接人只能是评审角色；普通成员不能下结论
 const reviewers = computed(() =>
   team.members
-    .filter((row) => ['owner', 'admin', 'acceptor'].includes(row.role))
+    .filter((row) => ['owner', 'acceptor'].includes(row.role))
     .map((row) => row.user)
 )
 
