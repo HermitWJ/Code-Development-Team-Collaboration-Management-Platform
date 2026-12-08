@@ -186,11 +186,47 @@ REST_FRAMEWORK = {
         "user": os.environ.get("THROTTLE_USER", "600/min"),
         # 登录单独限得更紧：同一 IP 每分钟最多 10 次，显著抬高撞库成本
         "login": os.environ.get("THROTTLE_LOGIN", "10/min"),
+        # 注册与验证码：注册接口防批量建号，发码接口防被当免费邮件代理
+        # 阈值按 NAT 后的办公网取：同一出口 IP 下十几个人同时注册也不会被误伤
+        "register": os.environ.get("THROTTLE_REGISTER", "20/min"),
+        "send_code": os.environ.get("THROTTLE_SEND_CODE", "10/min"),
     },
     "DEFAULT_PAGINATION_CLASS": "apps.common.pagination.StandardPagination",
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "apps.common.exceptions.api_exception_handler",
 }
+
+# ---------------------------------------------------------------------------
+# 邮件（注册验证码）
+# 未配置 EMAIL_HOST 时退回 console 后端：验证码只打印到后端日志，不外发，
+# 本地联调不必准备邮箱；生产通过环境变量注入 SMTP（QQ/163/企业邮/云厂商）。
+# ---------------------------------------------------------------------------
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "465"))
+EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL", True)
+# SSL 与 STARTTLS 互斥，同时为真会让 smtplib 直接报错，这里强制二选一
+EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", False) and not EMAIL_USE_SSL
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "10"))
+DEFAULT_FROM_EMAIL = os.environ.get(
+    "DEFAULT_FROM_EMAIL", "协作平台 <noreply@localhost>"
+)
+EMAIL_BACKEND = os.environ.get(
+    "EMAIL_BACKEND",
+    "django.core.mail.backends.smtp.EmailBackend"
+    if EMAIL_HOST
+    else "django.core.mail.backends.console.EmailBackend",
+)
+
+# 注册通道：邮箱验证码默认跟随 SMTP 是否配置（可用环境变量强制开/关）；邀请始终可用
+REGISTRATION_EMAIL_ENABLED = _env_bool(
+    "REGISTRATION_EMAIL_ENABLED", bool(EMAIL_HOST)
+)
+REGISTRATION_CODE_TTL_MINUTES = int(
+    os.environ.get("REGISTRATION_CODE_TTL_MINUTES", "5")
+)
+REGISTRATION_INVITE_TTL_DAYS = int(os.environ.get("REGISTRATION_INVITE_TTL_DAYS", "7"))
 
 # ---------------------------------------------------------------------------
 # AI 代码评审（AICR）

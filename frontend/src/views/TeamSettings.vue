@@ -6,6 +6,7 @@ import TeamFormModal from '../components/TeamFormModal.vue'
 import { teamApi } from '../api/team'
 import { ASSIGNABLE_ROLES, ROLE_LABELS } from '../config/constants'
 import { useTeamStore } from '../stores/team'
+import { copyText } from '../utils/clipboard'
 import { restoreShatter, shatter } from '../utils/shatter'
 import { useToastStore } from '../stores/toast'
 
@@ -67,6 +68,9 @@ async function refreshAll() {
   await team.loadTeams().catch(() => {})
   await team.refreshMembers().catch(() => {})
   fillSettings()
+  newTeamCode.value = ''
+  await loadInvites()
+  await loadInviteCode()
 }
 
 onMounted(refreshAll)
@@ -162,6 +166,130 @@ async function removeMember(row, event) {
   } finally {
     busyId.value = null
   }
+}
+
+// ---- 注册邀请：一次性链接，持链接的人可自助注册并自动入队 ----
+const invites = ref([])
+const inviteRole = ref('member')
+const inviteBusy = ref(false)
+const newInviteUrl = ref('')
+
+async function loadInvites() {
+  if (!canManage.value || !teamId.value) {
+    invites.value = []
+    return
+  }
+  try {
+    invites.value = await teamApi.invites(teamId.value)
+  } catch {
+    invites.value = []
+  }
+}
+
+function inviteUrl(token) {
+  return `${window.location.origin}/register?invite=${encodeURIComponent(token)}`
+}
+
+async function createInvite() {
+  inviteBusy.value = true
+  try {
+    const row = await teamApi.createInvite(teamId.value, { role: inviteRole.value })
+    newInviteUrl.value = inviteUrl(row.token)
+    await loadInvites()
+    await copyInviteLink()
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  } finally {
+    inviteBusy.value = false
+  }
+}
+
+async function copyInviteLink() {
+  if (!newInviteUrl.value) return
+  const ok = await copyText(newInviteUrl.value)
+  toast.notify(ok ? '邀请链接已复制，发给对方即可' : '复制失败，请手动选择', {
+    tone: ok ? 'success' : 'error',
+  })
+}
+
+async function revokeInvite(row) {
+  if (!window.confirm(`撤销这条「${row.role_label}」邀请？撤销后链接立即失效。`)) return
+  try {
+    await teamApi.removeInvite(teamId.value, row.id)
+    await loadInvites()
+    toast.notify('邀请已撤销')
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  }
+}
+
+function inviteState(row) {
+  if (row.is_used) return `已使用 · ${row.used_by?.username || '-'}`
+  if (row.is_expired) return '已过期'
+  return '待使用'
+}
+
+function inviteExpiry(row) {
+  const date = new Date(row.expires_at)
+  return Number.isNaN(date.getTime()) ? '-' : date.toLocaleDateString('zh-CN')
+}
+
+// ---- 团队统一邀请码：邀请链接之外的第二道校验 ----
+const codeStatus = ref({ configured: false, updated_at: null })
+const newTeamCode = ref('')
+const codeBusy = ref(false)
+
+async function loadInviteCode() {
+  if (!canManage.value || !teamId.value) {
+    codeStatus.value = { configured: false, updated_at: null }
+    return
+  }
+  try {
+    codeStatus.value = await teamApi.inviteCode(teamId.value)
+  } catch {
+    codeStatus.value = { configured: false, updated_at: null }
+  }
+}
+
+async function rotateTeamCode() {
+  const tip = codeStatus.value.configured
+    ? '重新生成后旧邀请码立即失效，已发出的邀请链接需要新码才能注册，确定？'
+    : '生成团队邀请码？设置后，凭邀请链接注册的人还要填对邀请码。'
+  if (!window.confirm(tip)) return
+  codeBusy.value = true
+  try {
+    const res = await teamApi.rotateInviteCode(teamId.value)
+    newTeamCode.value = res.code
+    await loadInviteCode()
+    await copyTeamCode()
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  } finally {
+    codeBusy.value = false
+  }
+}
+
+async function disableTeamCode() {
+  if (!window.confirm('停用后，凭邀请链接即可注册（不再要求邀请码），确定？')) return
+  codeBusy.value = true
+  try {
+    await teamApi.disableInviteCode(teamId.value)
+    newTeamCode.value = ''
+    await loadInviteCode()
+    toast.notify('团队邀请码已停用')
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  } finally {
+    codeBusy.value = false
+  }
+}
+
+async function copyTeamCode() {
+  if (!newTeamCode.value) return
+  const ok = await copyText(newTeamCode.value)
+  toast.notify(ok ? '团队邀请码已复制' : '复制失败，请手动选择', {
+    tone: ok ? 'success' : 'error',
+  })
 }
 </script>
 
@@ -362,6 +490,67 @@ async function removeMember(row, event) {
           </div>
           <div v-else-if="keyword.trim()" class="field__hint">没有匹配的用户</div>
         </div>
+
+        <div v-if="canManage" class="subform">
+          <div class="field__label">注册邀请</div>
+          <div class="field__hint">
+            生成一次性链接，对方打开即可自助注册并自动加入本团队；链接 7 天内有效、使用后失效。
+          </div>
+          <div class="invite-code">
+            <div class="invite-code__head">
+              <span class="field__label">团队邀请码</span>
+              <span class="u-label">
+                {{ codeStatus.configured ? '已设置 · 链接 + 邀请码双重校验' : '未设置 · 仅凭链接即可注册' }}
+              </span>
+              <button class="btn btn--sm" :disabled="codeBusy" @click="rotateTeamCode">
+                {{ codeStatus.configured ? '重新生成' : '生成邀请码' }}
+              </button>
+              <button
+                v-if="codeStatus.configured"
+                class="btn btn--quiet btn--sm btn--danger"
+                :disabled="codeBusy"
+                @click="disableTeamCode"
+              >
+                停用
+              </button>
+            </div>
+            <div v-if="newTeamCode" class="invite-result">
+              <code class="u-mono">{{ newTeamCode }}</code>
+              <button class="btn btn--sm btn--quiet" @click="copyTeamCode">复制</button>
+            </div>
+            <div class="field__hint">
+              邀请码只显示这一次，丢失就重新生成；同一团队共用一个码，设置后凭链接注册也必须填对。
+            </div>
+          </div>
+          <div class="subform__row">
+            <select v-model="inviteRole" class="underline-select subform__role" aria-label="邀请角色">
+              <option v-for="item in ASSIGNABLE_ROLES" :key="item.value" :value="item.value">
+                {{ item.label }}
+              </option>
+            </select>
+            <button class="btn btn--sm" :disabled="inviteBusy" @click="createInvite">
+              {{ inviteBusy ? '生成中…' : '生成邀请链接' }}
+            </button>
+          </div>
+          <div v-if="newInviteUrl" class="invite-result">
+            <code class="u-mono">{{ newInviteUrl }}</code>
+            <button class="btn btn--sm btn--quiet" @click="copyInviteLink">复制</button>
+          </div>
+          <div v-if="invites.length" class="invite-list">
+            <div v-for="row in invites" :key="row.id" class="invite-row">
+              <span class="invite-row__role">{{ row.role_label }}</span>
+              <span class="u-label">{{ inviteState(row) }}</span>
+              <span class="u-label">{{ inviteExpiry(row) }} 到期</span>
+              <button
+                class="btn btn--quiet btn--sm btn--danger"
+                @click="revokeInvite(row)"
+              >
+                撤销
+              </button>
+            </div>
+          </div>
+          <div v-else class="field__hint">还没有生成过邀请链接。</div>
+        </div>
       </template>
       <div v-else class="field__hint">选择团队后可管理成员。</div>
     </section>
@@ -504,6 +693,52 @@ async function removeMember(row, event) {
   gap: var(--space-4);
 }
 .subform__role { flex: 0 0 130px; font-size: var(--fs-label); }
+.invite-result {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--line-base);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+}
+.invite-result code {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--accent-blue);
+}
+.invite-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.invite-row {
+  display: grid;
+  grid-template-columns: 90px 1fr 110px 56px;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line-hair);
+}
+.invite-row__role { font-size: var(--fs-label); color: var(--ink); }
+.invite-code {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+}
+.invite-code__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
 .danger-zone {
   display: flex;
   align-items: center;

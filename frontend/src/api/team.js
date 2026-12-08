@@ -18,4 +18,14 @@ export const teamApi = {
   removeMember: (teamId, userId) =>
     request(`/teams/${teamId}/members/${userId}/`, { method: 'DELETE' }),
   searchUsers: (q) => request('/users/search/', { params: { q } }),
+  invites: (teamId) => request(`/teams/${teamId}/invites/`),
+  createInvite: (teamId, data) =>
+    request(`/teams/${teamId}/invites/`, { method: 'POST', data }),
+  removeInvite: (teamId, inviteId) =>
+    request(`/teams/${teamId}/invites/${inviteId}/`, { method: 'DELETE' }),
+  inviteCode: (teamId) => request(`/teams/${teamId}/invite-code/`),
+  rotateInviteCode: (teamId) =>
+    request(`/teams/${teamId}/invite-code/`, { method: 'POST' }),
+  disableInviteCode: (teamId) =>
+    request(`/teams/${teamId}/invite-code/`, { method: 'DELETE' }),
 }

@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { getToken } from '../api/http'
 import AppShell from '../layouts/AppShell.vue'
 import Login from '../views/Login.vue'
+import Register from '../views/Register.vue'
 import AgentCenter from '../views/AgentCenter.vue'
 import AgentEdit from '../views/AgentEdit.vue'
 import Dashboard from '../views/Dashboard.vue'
@@ -20,6 +21,7 @@ import StoryManage from '../views/story/StoryManage.vue'
 
 const routes = [
   { path: '/login', name: 'login', component: Login, meta: { public: true } },
+  { path: '/register', name: 'register', component: Register, meta: { public: true } },
   {
     path: '/',
     component: AppShell,
