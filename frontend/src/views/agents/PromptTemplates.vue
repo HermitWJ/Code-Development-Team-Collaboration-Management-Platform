@@ -7,7 +7,7 @@ import { useTeamStore } from '../../stores/team'
 import { useToastStore } from '../../stores/toast'
 import { copyText } from '../../utils/clipboard'
 
-// 系统提示词模板库：把团队反复使用的角色设定沉淀下来，配置智能体时直接套用。
+// 系统提示词模板库：列表 + 弹窗编辑，避免右侧常驻表单把页面撑出视口。
 const route = useRoute()
 const team = useTeamStore()
 const toast = useToastStore()
@@ -22,6 +22,7 @@ const busy = ref(false)
 const keyword = ref('')
 const sceneFilter = ref('')
 
+const modalOpen = ref(false)
 const form = reactive({
   id: 0,
   name: '',
@@ -32,14 +33,15 @@ const form = reactive({
 })
 
 const editing = computed(() => Boolean(form.id))
-const sceneOptions = computed(() => scenes.value || [])
 const filterLabel = computed(
   () =>
-    sceneOptions.value.find((item) => item.value === sceneFilter.value)?.label ||
+    scenes.value.find((item) => item.value === sceneFilter.value)?.label ||
     '全部场景'
 )
+const currentScene = computed(
+  () => scenes.value.find((item) => item.value === form.scene) || null
+)
 
-// 团队成员都能读；只有负责人能改，避免半成品模板被别人误用
 async function load() {
   if (!teamId.value) return
   loading.value = true
@@ -67,29 +69,39 @@ function resetForm() {
   form.content = ''
 }
 
-function pick(row) {
+function openCreate() {
+  resetForm()
+  modalOpen.value = true
+}
+
+function openEdit(row) {
   form.id = row.id
   form.name = row.name || ''
   form.scene = row.scene || ''
   form.description = row.description || ''
   form.tagsText = (row.tags || []).join('，')
   form.content = row.content || ''
+  modalOpen.value = true
+}
+
+function closeModal() {
+  if (busy.value) return
+  modalOpen.value = false
 }
 
 // 场景预置模板：一键带出推荐内容，保存后成为团队自己的模板
 function applyPreset() {
-  const hit = sceneOptions.value.find((item) => item.value === form.scene)
-  if (!hit) {
+  if (!currentScene.value) {
     toast.notify('先选择接入场景，再套用推荐内容', { tone: 'error' })
     return
   }
-  if (!hit.prompt_template) {
+  if (!currentScene.value.prompt_template) {
     toast.notify('该场景暂无推荐模板，可直接写自己的提示词', { tone: 'error' })
     return
   }
   if (form.content.trim() && !window.confirm('将覆盖当前内容，继续？')) return
-  if (!form.name.trim()) form.name = `${hit.label}模板`
-  form.content = hit.prompt_template
+  if (!form.name.trim()) form.name = `${currentScene.value.label}模板`
+  form.content = currentScene.value.prompt_template
 }
 
 function payload() {
@@ -119,18 +131,13 @@ async function save() {
   busy.value = true
   try {
     if (editing.value) {
-      const row = await agentApi.promptTemplates.update(
-        teamId.value,
-        form.id,
-        payload()
-      )
-      pick(row)
+      await agentApi.promptTemplates.update(teamId.value, form.id, payload())
       toast.notify('模板已保存', { tone: 'success' })
     } else {
-      const row = await agentApi.promptTemplates.create(teamId.value, payload())
-      pick(row)
+      await agentApi.promptTemplates.create(teamId.value, payload())
       toast.notify('模板已创建', { tone: 'success' })
     }
+    modalOpen.value = false
     await load()
   } catch (err) {
     toast.notify(err.message, { tone: 'error' })
@@ -141,11 +148,10 @@ async function save() {
 
 async function remove(row, event) {
   if (!canManage.value) return
-  if (!window.confirm(`确定删除模板「${row.name}」吗？`)) return
   event?.stopPropagation()
+  if (!window.confirm(`确定删除模板「${row.name}」吗？`)) return
   try {
     await agentApi.promptTemplates.remove(teamId.value, row.id)
-    if (form.id === row.id) resetForm()
     await load()
     toast.notify('模板已删除', { tone: 'success' })
   } catch (err) {
@@ -186,7 +192,7 @@ onMounted(async () => {
       </div>
       <div class="page__head-right">
         <span class="u-label">共 {{ rows.length }} 个 · {{ filterLabel }}</span>
-        <button v-if="canManage" class="btn btn--primary btn--sm" @click="resetForm">
+        <button v-if="canManage" class="btn btn--primary btn--sm" @click="openCreate">
           新建模板
         </button>
       </div>
@@ -203,7 +209,7 @@ onMounted(async () => {
           全部场景
         </button>
         <button
-          v-for="item in sceneOptions"
+          v-for="item in scenes"
           :key="item.value"
           class="filter"
           :class="{ 'is-active': sceneFilter === item.value }"
@@ -223,122 +229,129 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="layout">
-      <section class="card card--list">
-        <div class="card__head">
-          <h2 class="card__title">模板库</h2>
-          <span class="u-label">{{ loading ? '加载中…' : '按场景筛选' }}</span>
+    <div v-if="rows.length" class="tpl-grid">
+      <article
+        v-for="row in rows"
+        :key="row.id"
+        class="tpl"
+        :class="{ 'is-editable': canManage }"
+        @click="canManage && openEdit(row)"
+      >
+        <div class="tpl__head">
+          <span class="tpl__name">{{ row.name }}</span>
+          <span class="chip">{{ row.scene_label || '通用' }}</span>
         </div>
-
-        <div v-if="rows.length" class="tpl-list">
-          <article
-            v-for="row in rows"
-            :key="row.id"
-            class="tpl"
-            :class="{ 'is-active': form.id === row.id }"
-            @click="pick(row)"
-          >
-            <div class="tpl__head">
-              <span class="tpl__name">{{ row.name }}</span>
-              <span class="chip">{{ row.scene_label || '通用' }}</span>
-            </div>
-            <p class="tpl__desc">{{ row.description || '没有描述。' }}</p>
-            <div class="tpl__meta u-label u-mono">
-              {{ row.content.length }} 字 · {{ row.owner?.display_name || '—' }}
-            </div>
-            <div class="tpl__ops">
-              <button class="btn btn--quiet btn--sm" @click="copy(row, $event)">
-                复制内容
-              </button>
-              <button
-                v-if="canManage"
-                class="btn btn--quiet btn--sm btn--danger"
-                @click="remove(row, $event)"
-              >
-                删除
-              </button>
-            </div>
-          </article>
-        </div>
-        <div v-else class="empty">
-          <p class="u-muted">
-            {{
-              keyword || sceneFilter
-                ? '没有匹配的模板。'
-                : '还没有模板，从右侧新建一个，或先选场景套用推荐内容。'
-            }}
-          </p>
-        </div>
-      </section>
-
-      <section class="card card--editor">
-        <div class="card__head">
-          <h2 class="card__title">{{ editing ? '编辑模板' : '新建模板' }}</h2>
-          <span class="u-label u-mono">{{ editing ? `#${form.id}` : '未保存' }}</span>
-        </div>
-
-        <div class="field">
-          <span class="field__label">模板名称</span>
-          <input v-model="form.name" class="underline-input" placeholder="如：审计日志评审员" />
-        </div>
-        <div class="field">
-          <span class="field__label">接入场景</span>
-          <div class="field__row">
-            <select v-model="form.scene" class="underline-select">
-              <option value="">通用（不限场景）</option>
-              <option v-for="item in sceneOptions" :key="item.value" :value="item.value">
-                {{ item.label }}
-              </option>
-            </select>
-            <button class="btn btn--sm" @click="applyPreset">套用场景推荐</button>
-          </div>
-          <span class="field__hint">
-            场景只用于归类与筛选；智能体引用模板时仍以模板内容为准。
+        <p class="tpl__desc">{{ row.description || '没有描述。' }}</p>
+        <p class="tpl__preview">{{ row.content || '（空模板）' }}</p>
+        <div class="tpl__foot">
+          <span class="u-label u-mono">
+            {{ row.content.length }} 字 · {{ row.owner?.display_name || '—' }}
           </span>
-        </div>
-        <div class="field">
-          <span class="field__label">描述</span>
-          <input
-            v-model="form.description"
-            class="underline-input"
-            placeholder="这个模板适合哪些智能体"
-          />
-        </div>
-        <div class="field">
-          <span class="field__label">标签</span>
-          <input v-model="form.tagsText" class="underline-input" placeholder="逗号分隔，最多 5 个" />
-        </div>
-        <div class="field field--grow">
-          <div class="field__row">
-            <span class="field__label">系统提示词内容</span>
-            <span class="u-label">{{ form.content.length }} 字</span>
+          <div class="tpl__ops" @click.stop>
+            <button class="btn btn--quiet btn--sm" @click="copy(row, $event)">
+              复制
+            </button>
+            <button
+              v-if="canManage"
+              class="btn btn--quiet btn--sm"
+              @click="openEdit(row)"
+            >
+              编辑
+            </button>
+            <button
+              v-if="canManage"
+              class="btn btn--quiet btn--sm btn--danger"
+              @click="remove(row, $event)"
+            >
+              删除
+            </button>
           </div>
-          <textarea
-            v-model="form.content"
-            class="textarea tpl__content"
-            placeholder="写下角色、关注点与表达要求；硬规则仍由运行时强制执行。"
-          ></textarea>
         </div>
-
-        <div class="editor__ops">
-          <button
-            v-if="editing"
-            class="btn btn--quiet btn--sm"
-            @click="resetForm"
-          >
-            新建而不是修改
-          </button>
-          <button
-            class="btn btn--primary btn--sm"
-            :disabled="busy || !canManage"
-            :title="canManage ? '' : '只有团队负责人可以维护模板'"
-            @click="save"
-          >
-            {{ busy ? '保存中…' : '保存模板' }}
-          </button>
-        </div>
-      </section>
+      </article>
     </div>
+
+    <div v-else-if="!loading" class="empty">
+      <p class="u-muted">
+        {{
+          keyword || sceneFilter
+            ? '没有匹配的模板。'
+            : '还没有模板。新建一个，或在弹窗里选场景套用推荐内容。'
+        }}
+      </p>
+      <button v-if="canManage && !keyword && !sceneFilter" class="btn btn--primary btn--sm" @click="openCreate">
+        新建模板
+      </button>
+    </div>
+
+    <Transition name="panel" appear>
+      <div v-if="modalOpen" class="overlay overlay--modal" @click.self="closeModal">
+        <div class="modal tpl-modal">
+          <div class="modal__head">
+            <div>
+              <div class="u-label">{{ editing ? '编辑模板' : '新建模板' }}</div>
+              <div class="modal__title">{{ form.name || '系统提示词模板' }}</div>
+            </div>
+            <button class="btn btn--quiet btn--sm" @click="closeModal">关闭 ×</button>
+          </div>
+
+          <div class="field">
+            <span class="field__label">模板名称</span>
+            <input v-model="form.name" class="underline-input" placeholder="如：审计日志评审员" />
+          </div>
+          <div class="field">
+            <span class="field__label">接入场景</span>
+            <div class="field__row">
+              <select v-model="form.scene" class="underline-select">
+                <option value="">通用（不限场景）</option>
+                <option v-for="item in scenes" :key="item.value" :value="item.value">
+                  {{ item.label }}
+                </option>
+              </select>
+              <button class="btn btn--sm" @click="applyPreset">套用场景推荐</button>
+            </div>
+            <span class="field__hint">
+              场景只用于归类与筛选；智能体引用模板时以模板内容为准。
+            </span>
+          </div>
+          <div class="field__row">
+            <label class="field field--half">
+              <span class="field__label">描述</span>
+              <input
+                v-model="form.description"
+                class="underline-input"
+                placeholder="这个模板适合哪些智能体"
+              />
+            </label>
+            <label class="field field--half">
+              <span class="field__label">标签</span>
+              <input v-model="form.tagsText" class="underline-input" placeholder="逗号分隔，最多 5 个" />
+            </label>
+          </div>
+          <div class="field">
+            <div class="field__row">
+              <span class="field__label">系统提示词内容</span>
+              <span class="u-label">{{ form.content.length }} 字</span>
+            </div>
+            <textarea
+              v-model="form.content"
+              class="textarea tpl__content"
+              placeholder="写下角色、关注点与表达要求；硬规则仍由运行时强制执行。"
+            ></textarea>
+          </div>
+
+          <div class="modal__actions">
+            <button class="btn btn--quiet btn--sm" @click="closeModal">取消</button>
+            <button
+              class="btn btn--primary btn--sm"
+              :disabled="busy || !canManage"
+              @click="save"
+            >
+              {{ busy ? '保存中…' : editing ? '保存修改' : '创建模板' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -399,49 +412,33 @@ onMounted(async () => {
 }
 .toolbar__search { display: flex; align-items: center; gap: var(--space-3); }
 .toolbar__search .underline-input { width: 240px; }
-.layout {
+/* 列表自身滚动：数量多时也不会把页面撑高 */
+.tpl-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
-  gap: var(--space-4);
-  align-items: start;
-}
-.card {
-  border: 1px solid var(--line-hair);
-  border-radius: var(--radius-lg);
-  background: var(--card-fill);
-  box-shadow: var(--shadow-1);
-  padding: var(--space-5);
-}
-.card__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   gap: var(--space-3);
-  padding-bottom: var(--space-3);
-  border-bottom: 1px solid var(--line-hair);
-  margin-bottom: var(--space-4);
+  max-height: calc(100vh - 320px);
+  overflow-y: auto;
+  padding-right: 2px;
 }
-.card__title { font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: 600; }
-.tpl-list { display: flex; flex-direction: column; gap: var(--space-2); }
 .tpl {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3);
+  padding: var(--space-4);
   border: 1px solid var(--line-hair);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--bg-sunken) 55%, transparent);
-  cursor: pointer;
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
   transition: border-color var(--t-hover) var(--ease-standard),
-    background-color var(--t-hover) var(--ease-standard);
+    box-shadow var(--t-hover) var(--ease-standard);
 }
-.tpl:hover { border-color: var(--line-lit); }
-.tpl.is-active {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  background: var(--accent-grad-soft);
-  box-shadow: inset 3px 0 0 var(--accent);
+.tpl.is-editable { cursor: pointer; }
+.tpl:hover {
+  border-color: var(--line-lit);
+  box-shadow: var(--shadow-2);
 }
-.tpl__head { display: flex; align-items: center; gap: var(--space-2); }
+.tpl__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .tpl__name { font-weight: 600; }
 .tpl__desc {
   margin: 0;
@@ -453,8 +450,31 @@ onMounted(async () => {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.tpl__meta { color: var(--ink-3); font-size: 10px; }
-.tpl__ops { display: flex; gap: var(--space-2); }
+.tpl__preview {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  color: var(--ink-3);
+  font-size: 11px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tpl__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line-hair);
+}
+.tpl__foot .u-label { color: var(--ink-3); font-size: 10px; }
+.tpl__ops { display: flex; gap: var(--space-1); }
 .chip {
   padding: 0 5px;
   border: 1px solid var(--line-hair);
@@ -462,24 +482,22 @@ onMounted(async () => {
   font-size: 10px;
   color: var(--ink-2);
 }
-.card--editor { display: flex; flex-direction: column; gap: var(--space-4); position: sticky; top: var(--space-4); }
-.field { display: flex; flex-direction: column; gap: var(--space-2); }
-.field--grow { flex: 1; }
-.field__label { font-size: var(--fs-label); color: var(--ink-2); }
-.field__row { display: flex; align-items: center; gap: var(--space-3); }
-.field__hint { font-size: var(--fs-label); color: var(--ink-3); line-height: 1.6; }
-.tpl__content { min-height: 300px; resize: vertical; }
-.editor__ops {
+.empty {
   display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--line-hair);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-12) 0;
 }
-.empty { padding: var(--space-8) 0; }
+.tpl-modal { width: min(720px, 100%); }
+.field { display: flex; flex-direction: column; gap: var(--space-2); margin-bottom: var(--space-4); }
+.field--half { flex: 1; min-width: 200px; }
+.field__label { font-size: var(--fs-label); color: var(--ink-2); }
+.field__row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.field__hint { font-size: var(--fs-label); color: var(--ink-3); line-height: 1.6; }
+.tpl__content { min-height: 200px; max-height: 40vh; resize: vertical; }
 @media (max-width: 992px) {
-  .layout { grid-template-columns: 1fr; }
-  .card--editor { position: static; }
   .page__head { flex-direction: column; align-items: flex-start; }
+  .tpl-grid { max-height: none; grid-template-columns: 1fr; }
 }
 </style>

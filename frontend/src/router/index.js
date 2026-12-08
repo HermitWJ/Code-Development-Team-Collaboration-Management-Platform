@@ -8,8 +8,9 @@ import AgentCenter from '../views/AgentCenter.vue'
 import AgentEdit from '../views/AgentEdit.vue'
 import CapabilityModules from '../views/agents/CapabilityModules.vue'
 import PromptTemplates from '../views/agents/PromptTemplates.vue'
+import Dashboard from '../views/Dashboard.vue'
 import PlatformTeams from '../views/PlatformTeams.vue'
-import Workbench from '../views/Workbench.vue'
+import TeamSettings from '../views/TeamSettings.vue'
 import BranchList from '../views/code/BranchList.vue'
 import CommitDetail from '../views/code/CommitDetail.vue'
 import CommitList from '../views/code/CommitList.vue'
@@ -32,20 +33,24 @@ const routes = [
         path: '',
         redirect: () => {
           const teamId = localStorage.getItem('collab_team_id')
-          return teamId ? `/teams/${teamId}/workbench` : '/login'
+          return teamId ? `/teams/${teamId}/dashboard` : '/login'
         },
       },
       {
-        path: 'teams/:teamId/workbench',
-        name: 'workbench',
-        component: Workbench,
-      },
-      // 兼容旧入口：工作看板与团队设置已合并到工作台页签
-      {
         path: 'teams/:teamId/dashboard',
         name: 'dashboard',
+        component: Dashboard,
+      },
+      {
+        path: 'teams/:teamId/settings',
+        name: 'team-settings',
+        component: TeamSettings,
+      },
+      // 兼容上一版工作台入口：按页签跳回对应页面
+      {
+        path: 'teams/:teamId/workbench',
         redirect: (to) => ({
-          name: 'workbench',
+          name: to.query.tab === 'team' ? 'team-settings' : 'dashboard',
           params: { teamId: to.params.teamId },
         }),
       },
@@ -53,15 +58,6 @@ const routes = [
         path: 'platform/teams',
         name: 'platform-teams',
         component: PlatformTeams,
-      },
-      {
-        path: 'teams/:teamId/settings',
-        name: 'team-settings',
-        redirect: (to) => ({
-          name: 'workbench',
-          params: { teamId: to.params.teamId },
-          query: { tab: 'team' },
-        }),
       },
       {
         path: 'teams/:teamId/projects',

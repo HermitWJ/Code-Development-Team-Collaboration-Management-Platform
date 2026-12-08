@@ -667,12 +667,19 @@ class CapabilityModuleListCreateView(TeamContextMixin, APIView):
             )
         if request.query_params.get("enabled") in ("1", "true"):
             rows = rows.filter(enabled=True)
+        kind = (request.query_params.get("kind") or "").strip()
+        if kind:
+            rows = rows.filter(kind=kind)
         return Response(
             {
                 "results": CapabilityModuleSerializer(rows, many=True).data,
                 "can_manage": membership.role in MANAGE_ROLES,
                 "tool_packs": agent_service.tool_packs(),
                 "tools": agent_service.tools_catalog(),
+                "kinds": [
+                    {"value": value, "label": label}
+                    for value, label in CapabilityModule.KIND_CHOICES
+                ],
                 "mcp_endpoint": runtime_mod.mcp_public_endpoint(),
             }
         )

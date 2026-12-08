@@ -23,7 +23,7 @@ onMounted(async () => {
   await teamStore.switchTeam(target, { reload: false })
   await projectStore.loadProjects(target)
   if (!routeTeamId && target) {
-    router.replace({ name: 'workbench', params: { teamId: target } })
+    router.replace({ name: 'dashboard', params: { teamId: target } })
   }
 })
 

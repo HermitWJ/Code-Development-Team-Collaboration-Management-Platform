@@ -349,7 +349,13 @@ function select(node) {
           <circle v-else :cx="row.x" :cy="row.y" r="4.5" class="git-graph__dot" :fill="row.color" />
           <circle v-if="row.isHead" :cx="row.x" :cy="row.y" r="8" class="git-graph__head-ring" :stroke="row.color" />
 
-          <text :x="layout.shaX" :y="row.y + 2" class="git-graph__sha" :fill="row.color">
+          <text
+            :x="layout.shaX + 38"
+            :y="row.y + 2"
+            text-anchor="middle"
+            class="git-graph__sha"
+            :fill="row.color"
+          >
             {{ row.node.short_sha || row.node.sha.slice(0, 8) }}
           </text>
           <text :x="layout.titleX" :y="row.y + 2" class="git-graph__title">

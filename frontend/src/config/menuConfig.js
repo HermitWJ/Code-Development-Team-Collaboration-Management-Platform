@@ -1,8 +1,8 @@
 // 平台级导航唯一数据源，按「能力域」分组，不是围绕需求单组织。
 // 加功能：把 enabled 改 true + 加一条路由 + 加一个 view，SideNav 不用改。
-// 工作台 = 工作看板 + 团队设置两个页签，团队设置不再单独占一条导航。
 export default [
-  { key: 'workbench', title: '工作台', path: 'workbench', group: '工作台', enabled: true },
+  { key: 'dashboard', title: '工作看板', path: 'dashboard', group: '工作台', enabled: true },
+  { key: 'team-settings', title: '团队设置', path: 'settings', group: '工作台', enabled: true },
 
   { key: 'projects', title: '项目管理', path: 'projects', group: '项目管理', enabled: true },
 
