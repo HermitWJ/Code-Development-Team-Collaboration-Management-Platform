@@ -247,7 +247,14 @@ class DeployServerSerializer(serializers.ModelSerializer):
         if auth_type == "key" and attrs.get("credential"):
             if "PRIVATE KEY" not in attrs["credential"]:
                 raise serializers.ValidationError(
-                    {"credential": "看起来不是 OpenSSH/PEM 私钥内容"}
+                    {
+                        "credential": (
+                            "看起来不是 OpenSSH/PEM 私钥内容：请粘贴以 "
+                            "-----BEGIN ... PRIVATE KEY----- 开头的私钥全文；"
+                            "PuTTY 的 .ppk 文件需先用 PuTTYgen 转成 OpenSSH 格式，"
+                            "公钥（.pub）不能代替私钥"
+                        )
+                    }
                 )
         return attrs
 
