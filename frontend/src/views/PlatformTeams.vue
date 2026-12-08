@@ -17,15 +17,44 @@ const issued = ref(null)
 
 const isSuperuser = computed(() => Boolean(userStore.user?.is_superuser))
 
+const teams = ref([])
+const expandedId = ref(0)
+const ownerBusy = ref(0)
+
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    keys.value = await teamApi.adminKeys()
+    const [keyRows, teamRows] = await Promise.all([
+      teamApi.adminKeys(),
+      teamApi.platformTeams(),
+    ])
+    keys.value = keyRows
+    teams.value = teamRows
   } catch (err) {
     error.value = err.message
   } finally {
     loading.value = false
+  }
+}
+
+async function setOwner(team, member) {
+  if (
+    !window.confirm(
+      `把「${team.name}」的管理员转给 ${member.user.username}？原管理员会降为普通成员。`
+    )
+  ) {
+    return
+  }
+  ownerBusy.value = member.user.id
+  try {
+    await teamApi.transferOwner(team.id, member.user.id)
+    await load()
+    toast.notify(`${member.user.username} 已成为「${team.name}」管理员`)
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  } finally {
+    ownerBusy.value = 0
   }
 }
 
@@ -124,7 +153,8 @@ onMounted(() => {
       <div class="state-block__desc">{{ error }}</div>
     </div>
 
-    <section v-else class="card">
+    <template v-else>
+    <section class="card">
       <div class="card__head">
         <h2 class="card__title">01 / 已发放的密钥</h2>
         <span class="u-label">密钥原文只在生成时显示一次</span>
@@ -171,6 +201,47 @@ onMounted(() => {
         </div>
       </div>
     </section>
+
+    <section class="card teams-card">
+      <div class="card__head">
+        <h2 class="card__title">02 / 团队与管理员</h2>
+        <span class="u-label">管理员唯一：可转给团队内任意成员</span>
+      </div>
+
+      <div v-if="!teams.length" class="field__hint">还没有任何团队。</div>
+
+      <div v-else class="team-list">
+        <div v-for="team in teams" :key="team.id" class="team-block">
+          <button
+            class="team-block__head"
+            type="button"
+            @click="expandedId = expandedId === team.id ? 0 : team.id"
+          >
+            <span class="team-block__name">{{ team.name }}</span>
+            <span class="u-mono team-block__slug">{{ team.slug }}</span>
+            <span class="u-label">管理员：{{ team.owner?.username || '-' }}</span>
+            <span class="u-label">{{ team.member_count }} 人</span>
+            <span class="team-block__toggle">{{ expandedId === team.id ? '收起' : '成员' }}</span>
+          </button>
+          <div v-if="expandedId === team.id" class="team-block__members">
+            <div v-for="member in team.members" :key="member.id" class="member-line">
+              <span>{{ member.user.username }}</span>
+              <span class="u-label">{{ member.role_label }}</span>
+              <button
+                v-if="member.role !== 'owner'"
+                class="btn btn--sm btn--quiet"
+                :disabled="ownerBusy === member.user.id"
+                @click="setOwner(team, member)"
+              >
+                设为管理员
+              </button>
+              <span v-else class="u-label">当前管理员</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    </template>
   </div>
 </template>
 
@@ -236,6 +307,42 @@ onMounted(() => {
 }
 .key-row:last-child { border-bottom: 0; }
 .key-row__id { color: var(--ink-3); }
+.teams-card { margin-top: var(--space-6); }
+.team-list { display: flex; flex-direction: column; }
+.team-block { border-bottom: 1px solid var(--line-hair); }
+.team-block:last-child { border-bottom: 0; }
+.team-block__head {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) 90px minmax(160px, 1fr) 70px 48px;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-3) 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.team-block__head:hover { background: var(--bg-sunken); }
+.team-block__name { font-weight: 600; }
+.team-block__slug { font-size: 11px; color: var(--ink-3); }
+.team-block__toggle {
+  justify-self: end;
+  font-size: 11px;
+  color: var(--accent-blue);
+}
+.team-block__members {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 0 var(--space-3) var(--space-4);
+}
+.member-line {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 110px 96px;
+  align-items: center;
+  gap: var(--space-3);
+}
 .issued {
   display: flex;
   flex-direction: column;
@@ -277,5 +384,12 @@ onMounted(() => {
   }
   .page__head-right { width: 100%; }
   .card__head { flex-direction: column; gap: var(--space-1); }
+  .team-block__head {
+    grid-template-columns: 1fr auto;
+    row-gap: var(--space-1);
+  }
+  .team-block__toggle { grid-column: 1 / -1; justify-self: start; }
+  .member-line { grid-template-columns: 1fr auto; }
+  .member-line button { grid-column: 1 / -1; justify-self: start; }
 }
 </style>

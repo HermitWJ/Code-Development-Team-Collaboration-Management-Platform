@@ -10,9 +10,8 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
-# 邀请只能给出这三类角色；创建者（owner）不通过邀请产生
+# 邀请只能给出这两类角色；团队管理员（owner）由平台超管转让，不通过邀请产生
 INVITE_ROLE_CHOICES = [
-    ("admin", "管理员"),
     ("acceptor", "验收负责人"),
     ("member", "成员"),
 ]

@@ -53,13 +53,13 @@ class Team(models.Model):
 
 
 class TeamMember(models.Model):
+    """团队成员。owner 就是团队唯一的管理员，不再单设 admin 角色。"""
+
     ROLE_OWNER = "owner"
-    ROLE_ADMIN = "admin"
     ROLE_ACCEPTOR = "acceptor"
     ROLE_MEMBER = "member"
     ROLE_CHOICES = [
-        (ROLE_OWNER, "创建者"),
-        (ROLE_ADMIN, "管理员"),
+        (ROLE_OWNER, "管理员"),
         (ROLE_ACCEPTOR, "验收负责人"),
         (ROLE_MEMBER, "成员"),
     ]

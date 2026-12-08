@@ -488,10 +488,10 @@ def main():
         sixth["version"] = response.data["version"]
     checks.append("需求单负责人可推进自己负责的单子")
 
-    # 管理员也可以评审并发布
-    fifth = create(zhangsan, base, "管理员可发布演示单", assignee_id=lisi_id)
+    # 验收负责人也可以评审并发布（管理员角色已并入 owner）
+    fifth = create(zhangsan, base, "验收负责人可发布演示单", assignee_id=wangwu_id)
     TeamMember.objects.filter(team=team, user_id=wangwu_id).update(
-        role=TeamMember.ROLE_ADMIN
+        role=TeamMember.ROLE_ACCEPTOR
     )
     for action in ("start", "submit_test", "submit_accept"):
         response = move(wangwu, base, fifth["id"], action, fifth["version"])
@@ -502,7 +502,7 @@ def main():
     )
     response = wangwu.post(
         f"/api/v1/teams/{team_id}/code/change-sets/{fifth_set.id}/reviews/",
-        {"verdict": "approve", "summary": "管理员评审通过"},
+        {"verdict": "approve", "summary": "验收负责人评审通过"},
         format="json",
     )
     assert response.status_code == 201 and response.data["status"] == "approved", response.data
@@ -513,7 +513,7 @@ def main():
     assert response.status_code == 201 and response.data["to_status"] == "released", response.data
 
     # 管理员能推进，但单子还没负责人时要先指定负责人
-    response = move(wangwu, base, second_id, "start", second_version)
+    response = move(zhangsan, base, second_id, "start", second_version)
     assert response.status_code == 409 and response.data["code"] == "TRANSITION_NOT_ALLOWED"
     TeamMember.objects.filter(team=team, user_id=wangwu_id).delete()
     checks.append("验收由负责人 / 管理员 / 验收负责人执行，普通成员不能越权")

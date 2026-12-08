@@ -98,22 +98,14 @@ class TeamMemberSerializer(serializers.ModelSerializer):
 
 class MemberRoleUpdateSerializer(serializers.Serializer):
     role = serializers.ChoiceField(
-        choices=[
-            TeamMember.ROLE_ADMIN,
-            TeamMember.ROLE_ACCEPTOR,
-            TeamMember.ROLE_MEMBER,
-        ]
+        choices=[TeamMember.ROLE_ACCEPTOR, TeamMember.ROLE_MEMBER]
     )
 
 
 class MemberAddSerializer(serializers.Serializer):
     user_id = serializers.IntegerField(min_value=1)
     role = serializers.ChoiceField(
-        choices=[
-            TeamMember.ROLE_ADMIN,
-            TeamMember.ROLE_ACCEPTOR,
-            TeamMember.ROLE_MEMBER,
-        ],
+        choices=[TeamMember.ROLE_ACCEPTOR, TeamMember.ROLE_MEMBER],
         default=TeamMember.ROLE_MEMBER,
     )
 
@@ -122,10 +114,6 @@ class InviteCreateSerializer(serializers.Serializer):
     """生成注册邀请：角色只能是管理员 / 验收负责人 / 成员。"""
 
     role = serializers.ChoiceField(
-        choices=[
-            TeamMember.ROLE_ADMIN,
-            TeamMember.ROLE_ACCEPTOR,
-            TeamMember.ROLE_MEMBER,
-        ],
+        choices=[TeamMember.ROLE_ACCEPTOR, TeamMember.ROLE_MEMBER],
         default=TeamMember.ROLE_MEMBER,
     )

@@ -21,7 +21,6 @@ def add_member(team, user_id, role):
     User = get_user_model()
     if not User.objects.filter(id=user_id).exists():
         raise ApiError(404, "USER_NOT_FOUND", "找不到该用户", {"user_id": user_id})
-    ensure_admin_slot(team, role)
     _, created = TeamMember.objects.get_or_create(
         team=team, user_id=user_id, defaults={"role": role}
     )
@@ -30,18 +29,34 @@ def add_member(team, user_id, role):
     return TeamMember.objects.select_related("user").get(team=team, user_id=user_id)
 
 
-def ensure_admin_slot(team, role, exclude_user_id=None):
-    """默认一个团队只有一个管理员：再加 admin 前先查重。
+@transaction.atomic
+def transfer_owner(team, user_id):
+    """把团队管理员（owner）转给另一名成员；原管理员降为普通成员。
 
-    创建者（owner）不占管理员名额；调整角色时把自己排除在外。
+    平台超管用它"赋予其他管理员"，团队内不提供自助转让，避免出现两个管理员。
     """
-    if role != TeamMember.ROLE_ADMIN:
-        return
-    rows = TeamMember.objects.filter(team=team, role=TeamMember.ROLE_ADMIN)
-    if exclude_user_id:
-        rows = rows.exclude(user_id=exclude_user_id)
-    if rows.exists():
-        raise ApiError(409, "ADMIN_EXISTS", "该团队已有管理员，请先取消原管理员角色")
+    target = (
+        TeamMember.objects.select_related("user")
+        .filter(team=team, user_id=user_id)
+        .first()
+    )
+    if target is None:
+        raise ApiError(404, "MEMBER_NOT_FOUND", "该用户不在团队中")
+    if target.role == TeamMember.ROLE_OWNER:
+        raise ApiError(409, "ALREADY_OWNER", "该成员已经是团队管理员")
+
+    current = TeamMember.objects.filter(
+        team=team, role=TeamMember.ROLE_OWNER
+    ).exclude(user_id=user_id).first()
+    if current is not None:
+        current.role = TeamMember.ROLE_MEMBER
+        current.save(update_fields=["role"])
+
+    target.role = TeamMember.ROLE_OWNER
+    target.save(update_fields=["role"])
+    team.owner = target.user
+    team.save(update_fields=["owner"])
+    return target
 
 
 @transaction.atomic
@@ -50,5 +65,5 @@ def remove_member(team, user_id):
     if membership is None:
         raise ApiError(404, "MEMBER_NOT_FOUND", "该用户不在团队中")
     if membership.role == TeamMember.ROLE_OWNER:
-        raise ApiError(409, "CANNOT_REMOVE_OWNER", "不能移除团队创建者")
+        raise ApiError(409, "CANNOT_REMOVE_OWNER", "不能移除团队管理员")
     membership.delete()

@@ -275,7 +275,7 @@ def register_with_email_code(username, email, phone, password, code):
 def create_invite(team, role, created_by):
     """生成邀请，返回 (记录, token 原文)。原文不落库，只在这里返回一次。"""
     if role not in INVITE_ROLES:
-        raise ApiError(400, "ROLE_NOT_ALLOWED", "邀请角色只能是管理员、验收负责人或成员")
+        raise ApiError(400, "ROLE_NOT_ALLOWED", "邀请角色只能是验收负责人或成员")
     raw = secrets.token_urlsafe(32)
     invite = RegistrationInvite.objects.create(
         team=team,

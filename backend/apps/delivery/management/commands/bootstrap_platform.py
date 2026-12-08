@@ -82,7 +82,7 @@ class Command(BaseCommand):
                         role=(
                             TeamMember.ROLE_OWNER
                             if team.owner_id == user.id
-                            else TeamMember.ROLE_ADMIN
+                            else TeamMember.ROLE_MEMBER
                         ),
                     )
             TeamCounter.objects.get_or_create(team=team)

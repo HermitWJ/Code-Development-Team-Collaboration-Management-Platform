@@ -63,7 +63,7 @@ const canAbandon = computed(() => {
 })
 
 const canReview = computed(() =>
-  ['owner', 'admin', 'acceptor'].includes(team.myRole)
+  ['owner', 'acceptor'].includes(team.myRole)
 )
 
 const storyStatus = computed(() => detail.value?.story_brief?.status || '')

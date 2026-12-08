@@ -1,3 +1,4 @@
+from django.db.models import Count
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -6,8 +7,13 @@ from apps.accounts.models import RegistrationInvite
 from apps.accounts.registration import create_invite, generate_team_code
 from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
-from apps.common.permissions import MANAGER_ROLES, OWNER_ROLES, IsTeamMember
-from apps.teams.models import TeamMember
+from apps.common.permissions import (
+    MANAGER_ROLES,
+    OWNER_ROLES,
+    IsPlatformAdmin,
+    IsTeamMember,
+)
+from apps.teams.models import Team, TeamMember
 from apps.teams.serializers import (
     InviteCreateSerializer,
     MemberAddSerializer,
@@ -21,8 +27,8 @@ from apps.teams.serializers import (
 from apps.teams.services import (
     add_member,
     create_team,
-    ensure_admin_slot,
     remove_member,
+    transfer_owner,
 )
 
 
@@ -148,9 +154,7 @@ class MemberDetailView(TeamContextMixin, APIView):
             raise ApiError(404, "MEMBER_NOT_FOUND", "团队成员不存在")
         if membership.role == TeamMember.ROLE_OWNER:
             raise ApiError(403, "ROLE_NOT_ALLOWED", "创建者角色不可修改")
-        target_role = serializer.validated_data["role"]
-        ensure_admin_slot(team, target_role, exclude_user_id=membership.user_id)
-        membership.role = target_role
+        membership.role = serializer.validated_data["role"]
         membership.save(update_fields=["role"])
         return Response(TeamMemberSerializer(membership).data)
 
@@ -177,7 +181,6 @@ class TeamInviteListCreateView(TeamContextMixin, APIView):
         serializer = InviteCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         role = serializer.validated_data["role"]
-        ensure_admin_slot(team, role)
         invite, raw = create_invite(team, role, request.user)
         return Response({**_invite_payload(invite), "token": raw}, status=201)
 
@@ -232,3 +235,63 @@ class TeamInviteCodeView(TeamContextMixin, APIView):
         team.save(update_fields=["invite_code_hash", "invite_code_updated_at"])
         return Response({"configured": False})
 
+
+class PlatformTeamListView(APIView):
+    """平台超管：全部团队与成员，用于把管理员身份转给某位成员。"""
+
+    permission_classes = [IsAuthenticated, IsPlatformAdmin]
+
+    def get(self, request):
+        teams = Team.objects.all().order_by("id")
+        counts = dict(
+            TeamMember.objects.values("team_id")
+            .annotate(total=Count("id"))
+            .values_list("team_id", "total")
+        )
+        by_team = {}
+        for row in TeamMember.objects.select_related("user").order_by("id"):
+            by_team.setdefault(row.team_id, []).append(row)
+
+        data = []
+        for team in teams:
+            data.append(
+                {
+                    "id": team.id,
+                    "name": team.name,
+                    "slug": team.slug,
+                    "member_count": counts.get(team.id, 0),
+                    "owner": user_brief(team.owner),
+                    "members": [
+                        {
+                            "id": row.id,
+                            "user": user_brief(row.user),
+                            "role": row.role,
+                            "role_label": row.get_role_display(),
+                        }
+                        for row in by_team.get(team.id, [])
+                    ],
+                }
+            )
+        return Response(data)
+
+
+class PlatformTeamOwnerView(APIView):
+    """平台超管：把团队管理员身份转给另一名成员（始终只有一个管理员）。"""
+
+    permission_classes = [IsAuthenticated, IsPlatformAdmin]
+
+    def post(self, request, team_id):
+        team = Team.objects.filter(id=team_id).first()
+        if team is None:
+            raise ApiError(404, "TEAM_NOT_FOUND", "团队不存在")
+        try:
+            user_id = int(request.data.get("user_id"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "INVALID_PARAM", "请指定要设为管理员的成员")
+        membership = transfer_owner(team, user_id)
+        return Response(
+            {
+                "team": {"id": team.id, "name": team.name, "slug": team.slug},
+                "owner": user_brief(membership.user),
+            }
+        )
