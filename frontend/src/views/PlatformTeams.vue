@@ -175,6 +175,52 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 页面骨架：.page / .card 系列在本项目是各页 scoped 定义，不是全局类 */
+.page {
+  max-width: var(--maxw);
+  margin: 0 auto;
+  padding: var(--space-12) var(--margin) var(--space-16);
+}
+.page__head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--gutter);
+  padding-bottom: var(--space-8);
+}
+.page__crumb { margin-bottom: var(--space-4); }
+.page__lead { margin-top: var(--space-2); max-width: 70ch; }
+.page__head-right { display: flex; align-items: center; gap: var(--space-3); flex: 0 0 auto; }
+.page__rule {
+  height: 1px;
+  margin-bottom: var(--space-8);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 52%, transparent),
+    color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%,
+    var(--line-hair) 82%
+  );
+}
+.card {
+  padding: var(--space-6);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  box-shadow: var(--shadow-1);
+}
+.card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--line-hair);
+}
+.card__title {
+  font-size: var(--fs-h2);
+  line-height: var(--lh-h2);
+  font-weight: 600;
+}
 .key-rows {
   display: flex;
   flex-direction: column;
@@ -182,12 +228,13 @@ onMounted(() => {
 }
 .key-row {
   display: grid;
-  grid-template-columns: 64px 170px minmax(140px, 1fr) minmax(140px, 1fr) 170px 56px;
+  grid-template-columns: 56px 168px minmax(120px, 1fr) 150px 160px 56px;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) 0;
   border-bottom: 1px solid var(--line-hair);
 }
+.key-row:last-child { border-bottom: 0; }
 .key-row__id { color: var(--ink-3); }
 .issued {
   display: flex;
@@ -220,5 +267,15 @@ onMounted(() => {
     row-gap: var(--space-2);
   }
   .key-row button { grid-column: 1 / -1; justify-self: start; }
+}
+
+@media (max-width: 900px) {
+  .page__head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-4);
+  }
+  .page__head-right { width: 100%; }
+  .card__head { flex-direction: column; gap: var(--space-1); }
 }
 </style>
