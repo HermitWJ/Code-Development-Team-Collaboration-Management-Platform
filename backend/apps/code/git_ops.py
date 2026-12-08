@@ -6,7 +6,12 @@
 3. 每次调用都有超时，坏仓库不会把 worker 线程拖死。
 """
 
-import fcntl
+try:  # Windows 没有 fcntl：本地开发退化到 msvcrt，仍保持互斥语义
+    import fcntl
+except ImportError:  # pragma: no cover - 仅 Windows 走这里
+    fcntl = None
+    import msvcrt
+
 import os
 import re
 import shutil
@@ -18,6 +23,26 @@ from pathlib import Path
 from django.conf import settings
 
 from apps.common.exceptions import ApiError
+
+
+def _lock_file(handle):
+    """非阻塞排它锁；拿不到锁抛 OSError（调用方据此判定他人正在拉取）。"""
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+
+def _unlock_file(handle):
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    try:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:  # pragma: no cover - 文件已关闭时无需解锁
+        pass
 from apps.common.validators import BRANCH_PATTERN, is_safe_clone_source
 
 GIT_TIMEOUT = 60
@@ -108,7 +133,7 @@ def _try_lock(path):
     except OSError:
         return None
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _lock_file(handle)
     except OSError:
         handle.close()
         return None
@@ -188,7 +213,7 @@ def _fetch_mirror(path, timeout=READ_FETCH_TIMEOUT, attempts=2):
         return result
     finally:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            _unlock_file(handle)
         finally:
             handle.close()
 
