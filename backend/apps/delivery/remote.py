@@ -76,6 +76,16 @@ def _load_private_key(text):
     text = (text or "").strip().replace("\r\n", "\n")
     if not text:
         raise RemoteError("没有配置私钥")
+    if "ENCRYPTED" in text:
+        raise RemoteError(
+            "这把私钥带口令（PEM 头里有 Proc-Type: 4,ENCRYPTED），平台不支持口令私钥；"
+            "请先执行 openssl rsa -in 原私钥 -out 新私钥 去掉口令（会提示输入原口令）"
+        )
+    if len(text.splitlines()) < 3:
+        raise RemoteError(
+            "私钥内容被压成了一行（换行丢失），无法解析；"
+            "请重新从原始文件完整复制，或用 openssl rsa -in 原私钥 -out 新私钥 导出后再粘贴"
+        )
     buffer = io.StringIO(text if text.endswith("\n") else text + "\n")
     for key_cls in (
         getattr(paramiko, "Ed25519Key", None),
@@ -87,14 +97,25 @@ def _load_private_key(text):
         buffer.seek(0)
         try:
             return key_cls.from_private_key(buffer)
+        except paramiko.PasswordRequiredException:
+            raise RemoteError(
+                "这把私钥带口令，平台不支持口令私钥；"
+                "请先执行 ssh-keygen -p -f 私钥文件 去掉口令后重试"
+            )
         except Exception:  # noqa: BLE001 - 换一种格式继续尝试
             continue
     buffer.seek(0)
     try:
         return paramiko.PKey.from_private_key(buffer)
+    except paramiko.PasswordRequiredException:
+        raise RemoteError(
+            "这把私钥带口令，平台不支持口令私钥；"
+            "请先执行 ssh-keygen -p -f 私钥文件 去掉口令后重试"
+        )
     except Exception as exc:  # noqa: BLE001
         raise RemoteError(
-            "私钥格式无法识别（不支持带口令的私钥，请换成无口令私钥或密码登录）"
+            "私钥内容无法解析：确认粘贴的是完整的私钥文件全文"
+            "（首行 -----BEGIN ... PRIVATE KEY-----，末行 -----END ... PRIVATE KEY-----）"
         ) from exc
 
 
@@ -156,10 +177,22 @@ class RemoteShell:
             raise
         except paramiko.AuthenticationException as exc:
             client.close()
-            raise RemoteError("认证失败：请检查用户名与私钥/密码") from exc
+            if self.server.auth_type == "password":
+                raise RemoteError(
+                    "认证失败：服务器拒绝了用户名或密码。常见原因：sshd 关闭了密码登录"
+                    "（PasswordAuthentication no）、禁止 root 直接密码登录"
+                    "（PermitRootLogin prohibit-password），或允许登录的用户名不是这个"
+                ) from exc
+            raise RemoteError(
+                "认证失败：服务器没有接受这把私钥。请确认公钥已写入目标用户的 "
+                "~/.ssh/authorized_keys，且私钥没有口令"
+            ) from exc
         except (socket.timeout, TimeoutError) as exc:
             client.close()
-            raise RemoteError("连接超时：请检查地址、端口与安全组") from exc
+            raise RemoteError(
+                "连接超时：请检查地址、端口与安全组，"
+                "以及平台所在机器能否主动访问该端口"
+            ) from exc
         except OSError as exc:
             client.close()
             raise RemoteError(f"网络不可达：{exc}") from exc
@@ -453,9 +486,22 @@ def _owner_check(facts):
 
 def _repo_check(facts, server):
     actual = facts.get("REPO_REMOTE", "none")
+    root = facts.get("REPO_ROOT", "none")
     expected = getattr(server, "repo_url", "") or ""
+    work_root = getattr(server, "work_root", "") or "工作根目录"
     if actual in ("", "none"):
-        hint = "初始化脚本加 --repo，或在该目录手工 git clone"
+        if root not in ("", "none"):
+            return {
+                "key": "repo",
+                "label": "代码检出",
+                "status": "warn",
+                "value": f"仓库缺少 origin（{root}）",
+                "hint": f"在 {root} 执行 git remote add origin <仓库地址>",
+            }
+        hint = (
+            f"在 {work_root} 执行 git clone <仓库地址> .，"
+            "或在服务器上跑初始化脚本时加 --repo"
+        )
         owner = (facts.get("DIR_OWNER") or "none").strip()
         run_user = (facts.get("RUN_USER") or "").strip()
         if owner not in ("", "none") and run_user and owner != run_user:

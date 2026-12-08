@@ -16,8 +16,31 @@ function authHeaders() {
   return headers
 }
 
+/** 把 DRF 的 detail（字符串 / 数组 / 字段字典）摊平成一句话，避免只看到笼统的提示。 */
+export function describeDetail(detail) {
+  if (!detail) return ''
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {
+    return detail.map(describeDetail).filter(Boolean).join('；')
+  }
+  if (typeof detail === 'object') {
+    return Object.entries(detail)
+      .map(([field, value]) => {
+        const text = describeDetail(value)
+        if (!text) return ''
+        if (field === 'detail' || field === 'non_field_errors') return text
+        return `${field}: ${text}`
+      })
+      .filter(Boolean)
+      .join('；')
+  }
+  return String(detail)
+}
+
 function normalizeError(response, payload) {
-  const error = new Error(payload?.message || `请求失败 (${response.status})`)
+  const message = payload?.message || `请求失败 (${response.status})`
+  const reason = describeDetail(payload?.detail)
+  const error = new Error(reason ? `${message}（${reason}）` : message)
   error.code = payload?.code || 'REQUEST_FAILED'
   error.status = response.status
   error.detail = payload?.detail

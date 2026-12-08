@@ -2,7 +2,43 @@
 import { computed, ref } from 'vue'
 
 import { deliveryApi } from '../../../api/delivery'
+import { describeDetail } from '../../../api/http'
 import { useToastStore } from '../../../stores/toast'
+
+const FIELD_LABELS = {
+  name: '名称',
+  region: '地域',
+  host: '服务器地址',
+  ssh_port: 'SSH 端口',
+  ssh_user: '登录用户',
+  auth_type: '登录方式',
+  credential: '私钥 / 密码',
+  work_root: '代码工作根目录',
+  web_root: '前端产物目录',
+  deploy_dir: '部署脚本目录',
+  repo_url: '默认代码仓库',
+  repo_branch: '仓库默认分支',
+  service_name: '服务名',
+  python_bin: 'Python 路径',
+  os_family: '系统类型',
+  notes: '备注',
+}
+
+/** 校验失败时按字段翻成人话，而不是只显示「请求参数不合法」。 */
+function explainError(err) {
+  const detail = err?.detail
+  if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+    const lines = Object.entries(detail)
+      .map(([field, value]) => {
+        const text = describeDetail(value)
+        if (!text) return ''
+        return FIELD_LABELS[field] ? `${FIELD_LABELS[field]}：${text}` : text
+      })
+      .filter(Boolean)
+    if (lines.length) return lines.join('；')
+  }
+  return err?.message || '保存失败'
+}
 
 const props = defineProps({
   teamId: { type: Number, required: true },
@@ -94,7 +130,7 @@ async function submit() {
     toast.notify(editing.value ? '服务器已更新' : '服务器已添加')
     emit('saved', saved)
   } catch (err) {
-    error.value = err.message
+    error.value = explainError(err)
   } finally {
     busy.value = false
   }
@@ -191,9 +227,12 @@ async function submit() {
             v-model="form.credential"
             class="field__control server-key u-mono"
             rows="6"
-            :placeholder="editing && server?.has_credential ? '留空则不修改；粘贴新私钥可替换' : '粘贴私钥内容（OpenSSH / PEM，需无口令）'"
+            :placeholder="editing && server?.has_credential ? '留空则不修改；粘贴新私钥可替换' : '粘贴私钥全文（-----BEGIN ... PRIVATE KEY----- 开头）；.pub 公钥不能登录'"
           ></textarea>
-          <span class="field__hint">只支持无口令私钥；加密后落库，接口不会回显原文</span>
+          <span class="field__hint">
+            要的是私钥不是公钥：云控制台的密钥对里只显示公钥，私钥是创建时下载的 .pem，
+            或在你本机 ~/.ssh 下；私钥不能带口令，加密后落库且不回显原文
+          </span>
         </label>
         <label v-else class="field">
           <span class="field__label">登录密码</span>
