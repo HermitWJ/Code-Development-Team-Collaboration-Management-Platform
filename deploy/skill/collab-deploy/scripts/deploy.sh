@@ -38,6 +38,34 @@ BACKUP_ROOT="${BACKUP_ROOT:-/www/wwwroot/.deploy-backups}"
 HEALTH_ATTEMPTS="${HEALTH_ATTEMPTS:-10}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-3}"
 
+# --------------------------------------------------------------------------- #
+# 以代码目录属主身份执行
+#
+# 平台可能用 ubuntu / ec2-user / root 等账号登录，而代码目录属于初始化脚本创建的
+# 部署用户（如 collab）。用户不是属主时：git 报 dubious ownership（连接测试"未检出"）、
+# 备份目录建不出来、.git/FETCH_HEAD 写不了，日志只剩一句 Permission denied。
+# 这里在解析任何配置之前先切换到属主身份，发版不再依赖"平台里填对了用户"。
+# --------------------------------------------------------------------------- #
+ensure_work_owner() {
+  local owner run_user
+  [ -d "$COLLAB_ROOT" ] || return 0
+  owner="$(stat -c %U "$COLLAB_ROOT" 2>/dev/null || true)"
+  [ -n "$owner" ] || return 0
+  run_user="$(id -un)"
+  [ "$owner" = "$run_user" ] && return 0
+  if [ "$(id -u)" = "0" ] || sudo -n -u "$owner" true >/dev/null 2>&1; then
+    printf '[info] 代码目录 %s 属于 %s，当前用户 %s；切换为 %s 执行\n' \
+      "$COLLAB_ROOT" "$owner" "$run_user" "$owner"
+    exec sudo -n -u "$owner" -H -- "${BASH:-/bin/bash}" "$0" "$@"
+  fi
+  printf '[error] 代码目录 %s 属于 %s，当前用户 %s 没有写权限，也无法免密切换到 %s\n' \
+    "$COLLAB_ROOT" "$owner" "$run_user" "$owner"
+  printf '        请用 %s 登录平台，或给 %s 配置免密 sudo 后重试\n' "$owner" "$run_user"
+  exit 1
+}
+
+ensure_work_owner "$@"
+
 if [ -f "$CONF_FILE" ]; then
   # shellcheck disable=SC1090
   . "$CONF_FILE"
@@ -139,6 +167,24 @@ as_root() {
 git_at() { git -C "$1" "${@:2}"; }
 git_head() { git_at "$1" rev-parse --short=8 HEAD 2>/dev/null || true; }
 git_branch() { git_at "$1" rev-parse --abbrev-ref HEAD 2>/dev/null || true; }
+
+# 目录是否在 git 仓库里：不要求目录自己带 .git，子目录直接向上找仓库根即可
+in_git_repo() { [ -n "$(git -C "$1" rev-parse --show-toplevel 2>/dev/null || true)" ]; }
+
+# 早期有人在 backend/、frontend/ 里手工放 .git 符号链接，只为骗过本脚本原来的
+# "$dir/.git" 判断。git 会把这个子目录当成独立仓库根：status 里整棵树显示为已删除，
+# reset --hard 会把所有文件还原进子目录——重复目录就是这么长出来的。这里顺手修掉。
+repair_repo_link() {
+  local dir="$1" target
+  [ -L "$dir/.git" ] || return 0
+  target="$(readlink "$dir/.git" 2>/dev/null || true)"
+  if [ "$DRY_RUN" = "1" ]; then
+    warn "[dry-run] 将移除 $dir/.git（指向 $target 的符号链接，会被误判为独立仓库）"
+    return 0
+  fi
+  rm -f "$dir/.git" 2>/dev/null || return 0
+  warn "$dir/.git 是指向 $target 的符号链接（会被误判为独立仓库），已移除；改用上级仓库 $COLLAB_ROOT"
+}
 
 # --------------------------------------------------------------------------- #
 # 环境识别
@@ -303,14 +349,23 @@ show_status() {
   detect_env
   step "协作平台部署状态"
   say "系统     : $OS_NAME / $PM / $INIT_SYSTEM"
-  for dir in "$FRONTEND_DIR" "$BACKEND_DIR"; do
-    [ -d "$dir/.git" ] || { say "$dir 不是 git 仓库"; continue; }
-    say "仓库     : $dir"
-    say "分支     : $(git_branch "$dir")"
-    say "提交     : $(git_head "$dir") $(git_at "$dir" log -1 --pretty=%s 2>/dev/null || true)"
-    say "远端     : $(git_at "$dir" remote get-url origin 2>/dev/null || echo '-')"
-    say "改动     : $(git_at "$dir" status --porcelain | wc -l) 个文件"
+  if ! in_git_repo "$COLLAB_ROOT"; then
+    say "代码仓库 : 未检出（用初始化脚本 --repo 克隆，或检查 $COLLAB_ROOT 的属主）"
     say ""
+  else
+    # 仓库状态统一按工作区根目录统计：把子目录当仓库根会算出一堆假的"已删除"文件
+    say "仓库     : $COLLAB_ROOT"
+    say "分支     : $(git_branch "$COLLAB_ROOT")"
+    say "提交     : $(git_head "$COLLAB_ROOT") $(git_at "$COLLAB_ROOT" log -1 --pretty=%s 2>/dev/null || true)"
+    say "远端     : $(git_at "$COLLAB_ROOT" remote get-url origin 2>/dev/null || echo '-')"
+    say "改动     : $(git_at "$COLLAB_ROOT" status --porcelain | wc -l) 个文件"
+    say ""
+  fi
+  for dir in "$FRONTEND_DIR" "$BACKEND_DIR"; do
+    [ -d "$dir" ] || continue
+    if [ -L "$dir/.git" ]; then
+      warn "$dir/.git 是指向 $(readlink "$dir/.git" 2>/dev/null) 的符号链接，会被误判为独立仓库；下次发版会自动移除"
+    fi
   done
   say "前端产物 : $WEB_ROOT ($(du -sh "$WEB_ROOT" 2>/dev/null | cut -f1 || echo '-'))"
   if [ "$INIT_SYSTEM" = "systemd" ]; then
@@ -325,7 +380,7 @@ show_status() {
 snapshot_code() {
   local dir="$1" tag="$2"
   [ "$DRY_RUN" = "1" ] && return 0
-  [ -d "$dir/.git" ] || return 0
+  in_git_repo "$dir" || return 0
   mkdir -p "$BACKUP_DIR/$tag"
   git_branch "$dir" > "$BACKUP_DIR/$tag/branch.txt" || true
   git_at "$dir" rev-parse HEAD > "$BACKUP_DIR/$tag/commit.txt" 2>/dev/null || true
@@ -336,8 +391,9 @@ snapshot_code() {
 git_pull() {
   local dir="$1" branch="$2"
   step "拉取代码：$dir @ $branch"
-  if [ ! -d "$dir/.git" ]; then
-    fail "$dir 不是 git 仓库"
+  repair_repo_link "$dir"
+  if ! in_git_repo "$dir"; then
+    fail "$dir 不在 git 仓库内；请用初始化脚本（--repo）克隆，或检查代码目录属主"
     return 1
   fi
   export GIT_TERMINAL_PROMPT=0
