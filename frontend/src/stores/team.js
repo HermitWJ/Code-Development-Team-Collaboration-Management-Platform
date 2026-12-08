@@ -18,7 +18,8 @@ export const useTeamStore = defineStore('team', () => {
   const currentTeam = computed(
     () => teams.value.find((team) => team.id === currentTeamId.value) || null
   )
-  const canManage = computed(() => ['owner', 'admin'].includes(myRole.value))
+  // 团队管理员 = owner（唯一），不再有独立的 admin 角色
+  const canManage = computed(() => myRole.value === 'owner')
 
   async function loadTeams() {
     loading.value = true
@@ -59,6 +60,17 @@ export const useTeamStore = defineStore('team', () => {
     if (reload) await storyStore.loadList(id)
   }
 
+  /** 成员增删改后刷新列表；页面不再各自拼接口调用。 */
+  async function refreshMembers(id = currentTeamId.value) {
+    const teamId = Number(id) || 0
+    if (!teamId) {
+      members.value = []
+      return []
+    }
+    members.value = await teamApi.members(teamId)
+    return members.value
+  }
+
   async function ensureRole(id) {
     // 直接打开深链接时布局层可能还没选团队，这里按需补一次角色
     if (!id || myRole.value) return
@@ -82,5 +94,6 @@ export const useTeamStore = defineStore('team', () => {
     epoch,
     loadTeams,
     switchTeam,
+    refreshMembers,
   }
 })
