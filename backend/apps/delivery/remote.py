@@ -392,10 +392,28 @@ get "DEPLOY_SCRIPT=$(test -f {script_path} && echo yes || echo no)"
 
 
 def _normalize_repo(url):
+    """把同一个仓库的不同写法归一成 "owner/repo"。
+
+    服务器上常见的是 git 配置了 insteadOf 镜像，或者直接用 SSH 地址：
+    https://github.com/o/r、git@github.com:o/r、ssh://git@ssh.github.com:443/o/r、
+    https://gh-proxy.com/https://github.com/o/r —— 这些在用户眼里是同一个仓库，
+    不应该因为写法不同就报"与服务器配置的仓库不一致"。
+    """
     text = (url or "").strip().rstrip("/")
     if text.endswith(".git"):
         text = text[:-4]
-    return text
+    text = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", text)
+    marker = "github.com/"
+    index = text.find(marker)
+    if index >= 0:
+        return text[index + len(marker):].lower()
+    head = text.split("/", 1)[0]
+    if "@" in head:
+        text = text.split("@", 1)[1]
+    match = re.match(r"^[^/:]+(?::\d+)?[/:](.*)$", text)
+    if match:
+        text = match.group(1)
+    return text.strip("/").lower()
 
 
 def _owner_check(facts):
