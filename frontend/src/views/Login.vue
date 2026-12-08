@@ -119,6 +119,11 @@ async function submit() {
         {{ saving ? '登录中…' : '进入工作区' }}
       </button>
 
+      <div class="login__register">
+        没有账号？
+        <RouterLink :to="{ name: 'register' }">用邀请链接或邮箱验证码注册</RouterLink>
+      </div>
+
       <div class="login__foot u-mono">local / engineering console</div>
     </form>
   </div>
@@ -307,6 +312,15 @@ async function submit() {
   margin-top: var(--space-2);
   font-size: 15px;
   letter-spacing: 0.02em;
+}
+.login__register {
+  margin-top: var(--space-4);
+  text-align: center;
+  font-size: var(--fs-label);
+  color: var(--ink-3);
+}
+.login__register a {
+  color: var(--accent-blue);
 }
 .login__foot {
   margin-top: var(--space-6);

@@ -62,7 +62,7 @@ backend/
   smoke_test.py           端到端验收（38 组检查）
   config/                 settings / urls / wsgi / asgi
   apps/common/            权限类、异常、查询隔离、分页
-  apps/accounts/          登录 / 当前用户 / 退出 / 用户搜索
+  apps/accounts/          登录 / 注册（邀请链接、邮箱验证码）/ 当前用户 / 退出 / 用户搜索
   apps/teams/             Team / TeamMember / TeamCounter + 成员管理
   apps/stories/           Story / StoryTransition + 发号、状态机、commit 标题
   apps/code/              CodeBranch / SyncTask / ChangeSet / CodeReview / ReviewComment
@@ -179,6 +179,12 @@ python manage.py runserver 127.0.0.1:8000
 | `DELIVERY_SKILL_ROOT` | `deploy/skill/collab-deploy` | 平台侧部署 Skill 目录（下发脚本的源） |
 | `DELIVERY_MIRROR` | `cn` | 依赖源：`cn` 走清华 pip / npmmirror，`global` 用官方源 |
 | `DELIVERY_PIP_INDEX_URL` / `DELIVERY_NPM_REGISTRY` | 空 | 覆盖镜像地址；细粒度阶段会注入到目标服务器 |
+| `EMAIL_HOST` / `EMAIL_PORT` / `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | 空 / `465` / 空 / 空 | 注册验证码 SMTP；`EMAIL_HOST` 为空时自动关闭邮箱注册（只剩邀请注册） |
+| `EMAIL_USE_SSL` / `EMAIL_USE_TLS` | `true` / `false` | 465 用 SSL，587 用 STARTTLS；两者互斥，同开时以 SSL 为准 |
+| `DEFAULT_FROM_EMAIL` | `协作平台 <noreply@localhost>` | 验证码邮件的发件人显示名 |
+| `REGISTRATION_EMAIL_ENABLED` | 跟随 `EMAIL_HOST` 是否配置 | 强制开/关邮箱注册；邀请链接注册始终可用 |
+| `REGISTRATION_CODE_TTL_MINUTES` / `REGISTRATION_INVITE_TTL_DAYS` | `5` / `7` | 验证码有效期（分钟）/ 邀请链接有效期（天） |
+| `THROTTLE_REGISTER` / `THROTTLE_SEND_CODE` | `20/min` / `10/min` | 注册与发码接口限流（按 IP） |
 
 程序只读进程环境变量，不会自动加载 `.env` 文件；`.env.example` 只是清单。
 
@@ -187,6 +193,12 @@ python manage.py runserver 127.0.0.1:8000
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | `POST` | `/api/v1/auth/login/` | 登录，返回 `Token` |
+| `GET` | `/api/v1/auth/register/options/` | 注册能力探测：是否开放邮箱验证码 |
+| `POST` | `/api/v1/auth/register/send-code/` | 发注册验证码（同邮箱 60 秒冷却、每小时 5 次） |
+| `POST` | `/api/v1/auth/register/` | 邮箱验证码注册 |
+| `GET` / `POST` | `/api/v1/auth/register/invite/{token}/` | 邀请预览 / 凭邀请注册并自动入队（团队设了邀请码时须带 `team_code`） |
+| `GET` / `POST` / `DELETE` | `/api/v1/teams/{id}/invites/...` | 生成 / 查看 / 撤销注册邀请（管理员） |
+| `GET` / `POST` / `DELETE` | `/api/v1/teams/{id}/invite-code/` | 查看状态 / 生成或轮换 / 停用团队邀请码（管理员，原文只返回一次） |
 | `GET` / `POST` | `/api/v1/teams/` | 我的团队 / 建团 |
 | `GET` / `POST` / `DELETE` | `/api/v1/teams/{id}/members/...` | 成员管理 |
 | `GET` / `POST` | `/api/v1/teams/{id}/stories/` | 需求单列表（分页/筛选）/ 新建 |
