@@ -42,21 +42,32 @@ rebase 后的提交），这是正常流程；这条规则拦的是「把还没�
 CI 定义在 `.github/workflows/ci.yml`，它就是唯一权威标准。下面的脚本会解析这个文件，
 把里面声明的步骤在本地复跑一遍，避免"本地能跑、CI 红了"。
 
-### 4. 开发前先对齐最新 main 基线（每次都要生效）
+### 4. 提交/推送前必须对齐最新 main（不可跳过，不需要用户提醒）
 
 本仓库是**前后端同仓**：`frontend/` 和 `backend/` 共享同一个工作目录、同一条检出的分支。
 开发分支落后 main 时，切到这条分支意味着工作目录里的**另一半代码也退回旧版**——
 前端新页面配旧后端接口就是 404，权限类修复没跟上是 403（2026-11-30 提交树页两连坑）。
 
-所以每次开始开发（以及提交前）必须先做：
+**只要用户说"提交/推送/开 PR"，第一件事就是 fetch + rebase main，不要等用户再强调。**
+工作区有未提交改动时按下面这套走（直接 rebase 会被拒）：
 
 ```bash
 git fetch origin
-git rebase origin/main     # 在 feat/* 分支上把基线对齐到最新 main
+git rev-list --count HEAD..origin/main      # 0 = 已对齐；非 0 必须 rebase
+git stash push -u -m "wip: <主题>"           # 有改动时先暂存（-u 连新文件一起）
+git rebase origin/main
+git stash pop                               # 冲突先解决；解不了就 abort 后求助
 ```
 
-- 落后了才需要 rebase；`git rev-list --count HEAD..origin/main` 为 0 就是已对齐；
-- rebase 有冲突时先解决再继续，拿不准就 abort 后求助；
+共享分支（`feat/dev` 这类多人共用的分支）在 rebase main 前还要先对齐它自己的远端，
+避免把别人刚推的提交丢掉：
+
+```bash
+git rev-list --count HEAD..origin/feat/dev   # >0 表示远端有别人的新提交
+git diff --stat HEAD origin/feat/dev        # 为空 = 只是重复提交（SHA 不同），可 reset 对齐
+```
+
+- rebase 会重写历史，推送必须用 `git push --force-with-lease origin <分支>`，禁止裸 `--force`；
 - **禁止用 `git merge origin/main` 更新 feat 分支**：会生成 merge commit，GitHub 的
   "Rebase and merge" 会直接拒绝；只能 rebase；
 - 检查脚本（precommit_check.py）把「基线对齐检查」列为一等公民：落后 main 直接 FAIL，
@@ -68,8 +79,11 @@ git rebase origin/main     # 在 feat/* 分支上把基线对齐到最新 main
 
 ```bash
 git fetch origin
-git rebase origin/main             # 落后 main 就 rebase 对齐
-git rev-parse --abbrev-ref HEAD    # 期望 feat/* 或其他非主干分支
+git rev-list --count HEAD..origin/main   # 非 0 就必须 rebase，见规则 4
+git stash push -u -m "wip: <主题>"        # 工作区不干净时先暂存
+git rebase origin/main
+git stash pop
+git rev-parse --abbrev-ref HEAD          # 期望 feat/* 或其他非主干分支
 ```
 
 在 `main` 上就先 `git switch -c feat/<主题>`，别在主干上改代码。
@@ -182,6 +196,7 @@ https://github.com/HermitWJ/Code-Development-Team-Collaboration-Management-Platf
 | 用户说 | 怎么做 |
 | --- | --- |
 | "帮我提交这些改动" | 先跑第 1、2 步，确认分支与检查，再按规范写 message 提交、推送并给 PR 链接 |
+| "提交/推送/开 PR"（任何说法） | **先 fetch + rebase origin/main**（脏工作区先 stash），跑检查，再提交并 `--force-with-lease` 推送；用户不需要重复提醒 |
 | "直接推 main 行不行" | 不行，解释保护规则与平台提交树的需求，改走 feat 分支 + PR |
 | "这个 PR 能不能 rebase merge" | 先跑 `check_pr_ready.py`；FAIL 就按输出的命令修，不要点按钮试 |
 | "CI 挂了帮我看看" | 打开对应 run 的日志定位失败的 job；本地按同样的命令复现 |
