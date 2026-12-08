@@ -53,6 +53,13 @@ async function logout() {
         团队设置
       </button>
       <button
+        v-if="userStore.user?.is_superuser"
+        class="top__manage btn btn--quiet btn--sm"
+        @click="router.push({ name: 'platform-teams' })"
+      >
+        平台管理
+      </button>
+      <button
         class="btn btn--quiet btn--sm top__theme"
         :aria-label="theme.mode === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
         @click="theme.toggle()"

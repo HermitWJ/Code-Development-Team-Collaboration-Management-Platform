@@ -2,7 +2,11 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.urls import include, path
 
-from apps.accounts.views import UserSearchView
+from apps.accounts.views import (
+    PlatformTeamAdminKeyDetailView,
+    PlatformTeamAdminKeyListCreateView,
+    UserSearchView,
+)
 from apps.agents.views import McpEndpointView
 from apps.code.views import GitWebhookView
 from apps.stories.views import (
@@ -50,6 +54,17 @@ urlpatterns = [
         include("apps.delivery.urls"),
     ),
     path("api/v1/teams/", include("apps.teams.urls")),
+    # 平台超管：发放/作废团队管理员密钥（密钥不绑定团队，持有者注册后自建团队）
+    path(
+        "api/v1/platform/team-admin-keys/",
+        PlatformTeamAdminKeyListCreateView.as_view(),
+        name="platform-team-admin-keys",
+    ),
+    path(
+        "api/v1/platform/team-admin-keys/<int:key_id>/",
+        PlatformTeamAdminKeyDetailView.as_view(),
+        name="platform-team-admin-key-detail",
+    ),
     # 站内通知：个人级，不按团队隔离
     path("api/v1/notifications/", include("apps.notifications.urls")),
     # 代码工程扩展：分支实体、提交树、变更详情、仓库检查

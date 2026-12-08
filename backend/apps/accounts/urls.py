@@ -1,6 +1,7 @@
 from django.urls import path
 
 from apps.accounts.views import (
+    AdminKeyDetailView,
     InviteDetailView,
     LoginView,
     LogoutView,
@@ -26,5 +27,10 @@ urlpatterns = [
         "register/invite/<str:token>/",
         InviteDetailView.as_view(),
         name="auth-register-invite",
+    ),
+    path(
+        "register/admin-key/<str:token>/",
+        AdminKeyDetailView.as_view(),
+        name="auth-register-admin-key",
     ),
 ]

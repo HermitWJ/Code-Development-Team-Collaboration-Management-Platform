@@ -197,9 +197,12 @@ python manage.py runserver 127.0.0.1:8000
 | `POST` | `/api/v1/auth/register/send-code/` | 发注册验证码（同邮箱 60 秒冷却、每小时 5 次） |
 | `POST` | `/api/v1/auth/register/` | 邮箱验证码注册 |
 | `GET` / `POST` | `/api/v1/auth/register/invite/{token}/` | 邀请预览 / 凭邀请注册并自动入队（团队设了邀请码时须带 `team_code`） |
+| `GET` / `POST` | `/api/v1/auth/register/admin-key/{token}/` | 管理员密钥预览 / 凭密钥注册并获得建团资格 |
 | `GET` / `POST` / `DELETE` | `/api/v1/teams/{id}/invites/...` | 生成 / 查看 / 撤销注册邀请（管理员） |
 | `GET` / `POST` / `DELETE` | `/api/v1/teams/{id}/invite-code/` | 查看状态 / 生成或轮换 / 停用团队邀请码（管理员，原文只返回一次） |
-| `GET` / `POST` | `/api/v1/teams/` | 我的团队 / 建团 |
+| `GET` / `POST` | `/api/v1/platform/team-admin-keys/` | 平台超管：查看 / 发放团队管理员密钥（不绑定团队，原文只返回一次） |
+| `DELETE` | `/api/v1/platform/team-admin-keys/{id}/` | 平台超管：作废未使用的密钥 |
+| `GET` / `POST` | `/api/v1/teams/` | 我的团队 / 建团（仅团队管理员，平台超管也不行） |
 | `GET` / `POST` / `DELETE` | `/api/v1/teams/{id}/members/...` | 成员管理 |
 | `GET` / `POST` | `/api/v1/teams/{id}/stories/` | 需求单列表（分页/筛选）/ 新建 |
 | `GET` / `PATCH` | `/api/v1/teams/{id}/stories/{sid}/` | 详情（含 `commit_title` 与流转记录）/ 编辑 |

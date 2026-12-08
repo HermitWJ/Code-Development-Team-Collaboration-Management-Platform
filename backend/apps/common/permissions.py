@@ -41,3 +41,15 @@ class IsTeamMember(BasePermission):
                 403, "NOT_TEAM_MEMBER", "你不在该团队中", {"team_id": team_id}
             )
         return True
+
+
+class IsPlatformAdmin(BasePermission):
+    """平台级超管：生成团队管理员密钥、查看全部团队。"""
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if not user.is_superuser:
+            raise ApiError(403, "ROLE_NOT_ALLOWED", "仅平台管理员可执行该操作")
+        return True
