@@ -37,6 +37,9 @@ DB_PORT="${DB_PORT:-3306}"
 BACKUP_ROOT="${BACKUP_ROOT:-/www/wwwroot/.deploy-backups}"
 HEALTH_ATTEMPTS="${HEALTH_ATTEMPTS:-10}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-3}"
+# 拉取代码的网络上限：直连 GitHub 可能几分钟无响应，卡住会把流水线一起挂死
+GIT_FETCH_TIMEOUT="${GIT_FETCH_TIMEOUT:-120}"
+GIT_FETCH_ATTEMPTS="${GIT_FETCH_ATTEMPTS:-3}"
 
 # --------------------------------------------------------------------------- #
 # 以代码目录属主身份执行
@@ -388,6 +391,25 @@ snapshot_code() {
   say "[backup] 代码快照 $tag → $BACKUP_DIR/$tag"
 }
 
+# 每次 fetch 限时 + 重试：网络半死不活时 git 会一直等，平台只能看着流水线不动
+git_fetch() {
+  local dir="$1" attempt=1 guard=""
+  command -v timeout >/dev/null 2>&1 && guard="timeout $GIT_FETCH_TIMEOUT"
+  while [ "$attempt" -le "$GIT_FETCH_ATTEMPTS" ]; do
+    # shellcheck disable=SC2086 - guard 需要按空格拆成命令前缀
+    if run_cmd "$dir" $guard git fetch --prune origin; then
+      return 0
+    fi
+    [ "$DRY_RUN" = "1" ] && return 0
+    if [ "$attempt" -lt "$GIT_FETCH_ATTEMPTS" ]; then
+      warn "git fetch 第 $attempt/$GIT_FETCH_ATTEMPTS 次失败，$((attempt * 3)) 秒后重试"
+      sleep $((attempt * 3))
+    fi
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
 git_pull() {
   local dir="$1" branch="$2"
   step "拉取代码：$dir @ $branch"
@@ -397,7 +419,12 @@ git_pull() {
     return 1
   fi
   export GIT_TERMINAL_PROMPT=0
-  run_cmd "$dir" git fetch --prune origin || { fail "git fetch 失败"; return 1; }
+  export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+  export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-30}"
+  if ! git_fetch "$dir"; then
+    fail "git fetch 失败：服务器到 GitHub 不通；可改用 SSH 部署密钥或镜像代理"
+    return 1
+  fi
   if ! git_at "$dir" rev-parse --verify "origin/$branch" >/dev/null 2>&1; then
     fail "远端没有分支 $branch"
     return 1
