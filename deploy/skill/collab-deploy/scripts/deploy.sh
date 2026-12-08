@@ -518,12 +518,27 @@ backup_database() {
   say "[backup] $out ($(du -sh "$out" | cut -f1))"
 }
 
+# 后端 management 命令需要服务的环境变量（数据库连接、密钥）。SSH 会话里默认没有，
+# 之前 showmigrations 连不上库却静默失败，被误判成"没有待执行迁移"，迁移就这样被跳过了。
+load_backend_env() {
+  local f="${COLLAB_ENV_FILE:-/etc/collab/collab.env}"
+  [ -r "$f" ] || { warn "找不到后端环境文件 $f，迁移可能因数据库连接失败"; return 0; }
+  set -a
+  # shellcheck disable=SC1090
+  . "$f"
+  set +a
+}
+
 migrate_backend() {
-  local dir="$1"
+  local dir="$1" plan plan_out
   step "数据库迁移"
   [ -n "$PYTHON_BIN" ] || { fail "找不到 python3，无法执行迁移"; return 1; }
-  local plan
-  plan="$( cd "$dir" && "$PYTHON_BIN" manage.py showmigrations --plan 2>/dev/null | grep '^\[ \]' || true )"
+  load_backend_env
+  if ! plan_out="$( cd "$dir" && "$PYTHON_BIN" manage.py showmigrations --plan 2>&1 )"; then
+    fail "读取迁移计划失败（环境变量或数据库连接异常）：$(printf '%s' "$plan_out" | tail -2 | tr '\n' ' ')"
+    return 1
+  fi
+  plan="$(printf '%s\n' "$plan_out" | grep '^\[ \]' || true)"
   if [ -z "$plan" ]; then
     say "[skip] 没有待执行迁移"
   else
