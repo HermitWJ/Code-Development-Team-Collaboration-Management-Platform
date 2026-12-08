@@ -27,7 +27,7 @@ from django.utils import timezone
 
 from apps.common.exceptions import ApiError
 from apps.delivery.models import Deployment, Pipeline
-from apps.delivery.remote import RemoteShell
+from apps.delivery.remote import RemoteShell, skill_digest, upload_skill
 from apps.notifications.events import EVENT_DEPLOY_FAILED
 from apps.notifications.services import notify
 
@@ -377,6 +377,36 @@ def execute_deployment(deployment_id):
     _execute(deployment_id)
 
 
+def _sync_skill(writer, server):
+    """部署前对齐目标机上的部署脚本。
+
+    远端脚本是下发时的快照：管理员改完脚本忘了点「下发部署脚本」，用户下次发布
+    跑的仍是旧脚本，报错还会指向旧逻辑。这里按内容指纹比对，不一致就重下发。
+    """
+    try:
+        digest = skill_digest()
+    except Exception as exc:  # noqa: BLE001 - 读不到脚本不该挡住本次发布
+        writer.write(f"[warn] 计算部署脚本指纹失败，跳过同步：{exc}")
+        return
+    if not digest:
+        writer.write("[warn] 平台侧找不到部署脚本目录，跳过同步")
+        return
+    if digest == (server.skill_digest or ""):
+        writer.write(f"[ok] 部署脚本已是最新（{digest[:8]}）")
+        return
+    writer.write(
+        f"[info] 部署脚本版本不一致（{server.skill_digest[:8] or '未下发'} → {digest[:8]}），正在下发 …"
+    )
+    try:
+        upload_skill(server)
+    except Exception as exc:  # noqa: BLE001 - 下发失败沿用旧脚本，由阶段结果决定成败
+        writer.write(f"[warn] 下发部署脚本失败，本次沿用目标机上的旧脚本：{exc}")
+        return
+    server.skill_digest = digest
+    server.save(update_fields=["skill_digest"])
+    writer.write("[ok] 部署脚本已更新")
+
+
 def _run(deployment):
     pipeline = deployment.pipeline
     writer = LogWriter(deployment)
@@ -418,6 +448,7 @@ def _run(deployment):
             remote = RemoteShell(server)
             remote.connect()
             writer.write(f"[ok] SSH 已连接（{remote.fingerprint}）")
+            _sync_skill(writer, server)
 
         _capture_commit(deployment, pipeline.work_dir, before=True, remote=remote)
         values = _pipeline_vars(pipeline, deployment)

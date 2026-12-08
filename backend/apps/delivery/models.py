@@ -95,6 +95,8 @@ class DeployServer(models.Model):
     work_root = models.CharField(max_length=255, default="/www/wwwroot/collab")
     web_root = models.CharField(max_length=255, default="/www/wwwroot/collab-web")
     deploy_dir = models.CharField(max_length=255, default="/www/wwwroot/deploy")
+    # 已下发到该机器的部署脚本指纹；部署前比对，不一致就自动重下发
+    skill_digest = models.CharField(max_length=32, blank=True, default="")
     # 该机器默认检出的仓库（初始化时 clone 到 work_root）；流水线可以覆盖
     repo_url = models.CharField(max_length=255, blank=True, default="")
     repo_branch = models.CharField(max_length=128, blank=True, default="main")
