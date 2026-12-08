@@ -7,6 +7,7 @@ import Register from '../views/Register.vue'
 import AgentCenter from '../views/AgentCenter.vue'
 import AgentEdit from '../views/AgentEdit.vue'
 import Dashboard from '../views/Dashboard.vue'
+import PlatformTeams from '../views/PlatformTeams.vue'
 import TeamSettings from '../views/TeamSettings.vue'
 import BranchList from '../views/code/BranchList.vue'
 import CommitDetail from '../views/code/CommitDetail.vue'
@@ -37,6 +38,11 @@ const routes = [
         path: 'teams/:teamId/dashboard',
         name: 'dashboard',
         component: Dashboard,
+      },
+      {
+        path: 'platform/teams',
+        name: 'platform-teams',
+        component: PlatformTeams,
       },
       {
         path: 'teams/:teamId/settings',

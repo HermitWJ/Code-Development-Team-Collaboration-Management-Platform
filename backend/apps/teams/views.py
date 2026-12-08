@@ -18,7 +18,12 @@ from apps.teams.serializers import (
     TeamUpdateSerializer,
     user_brief,
 )
-from apps.teams.services import add_member, create_team, remove_member
+from apps.teams.services import (
+    add_member,
+    create_team,
+    ensure_admin_slot,
+    remove_member,
+)
 
 
 def _invite_payload(invite):
@@ -54,6 +59,15 @@ class TeamListCreateView(APIView):
         return Response(data)
 
     def post(self, request):
+        # 团队创建只对"团队管理员"开放：资格来自平台超管发放的密钥，
+        # 普通成员与平台超管都不能直接在接口上建团（保证每条团队都有明确负责人）。
+        profile = getattr(request.user, "profile", None)
+        if not (profile and profile.is_team_admin):
+            raise ApiError(
+                403,
+                "TEAM_CREATE_FORBIDDEN",
+                "只有团队管理员可以创建团队：请先使用平台管理员发放的管理员密钥注册",
+            )
         serializer = TeamCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         team = create_team(
@@ -134,7 +148,9 @@ class MemberDetailView(TeamContextMixin, APIView):
             raise ApiError(404, "MEMBER_NOT_FOUND", "团队成员不存在")
         if membership.role == TeamMember.ROLE_OWNER:
             raise ApiError(403, "ROLE_NOT_ALLOWED", "创建者角色不可修改")
-        membership.role = serializer.validated_data["role"]
+        target_role = serializer.validated_data["role"]
+        ensure_admin_slot(team, target_role, exclude_user_id=membership.user_id)
+        membership.role = target_role
         membership.save(update_fields=["role"])
         return Response(TeamMemberSerializer(membership).data)
 
@@ -160,9 +176,9 @@ class TeamInviteListCreateView(TeamContextMixin, APIView):
         team, _ = self.get_team_context(request, required_roles=MANAGER_ROLES)
         serializer = InviteCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        invite, raw = create_invite(
-            team, serializer.validated_data["role"], request.user
-        )
+        role = serializer.validated_data["role"]
+        ensure_admin_slot(team, role)
+        invite, raw = create_invite(team, role, request.user)
         return Response({**_invite_payload(invite), "token": raw}, status=201)
 
 
@@ -215,3 +231,4 @@ class TeamInviteCodeView(TeamContextMixin, APIView):
         team.set_invite_code("")
         team.save(update_fields=["invite_code_hash", "invite_code_updated_at"])
         return Response({"configured": False})
+

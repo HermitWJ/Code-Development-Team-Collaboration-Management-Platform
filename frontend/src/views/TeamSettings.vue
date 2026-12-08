@@ -6,6 +6,7 @@ import TeamFormModal from '../components/TeamFormModal.vue'
 import { teamApi } from '../api/team'
 import { ASSIGNABLE_ROLES, ROLE_LABELS } from '../config/constants'
 import { useTeamStore } from '../stores/team'
+import { useUserStore } from '../stores/user'
 import { copyText } from '../utils/clipboard'
 import { restoreShatter, shatter } from '../utils/shatter'
 import { useToastStore } from '../stores/toast'
@@ -13,7 +14,11 @@ import { useToastStore } from '../stores/toast'
 const route = useRoute()
 const router = useRouter()
 const team = useTeamStore()
+const userStore = useUserStore()
 const toast = useToastStore()
+
+// 团队创建只对团队管理员开放（资格来自平台超管发放的密钥）
+const canCreateTeam = computed(() => Boolean(userStore.user?.is_team_admin))
 
 const teamId = computed(() => Number(route.params.teamId) || 0)
 const current = computed(
@@ -304,7 +309,13 @@ async function copyTeamCode() {
       <div class="page__head-right">
         <span class="u-label">当前团队</span>
         <span class="page__team">{{ current?.name || '—' }}</span>
-        <button class="btn btn--primary btn--sm" @click="openCreate">＋ 新建团队</button>
+        <button
+          v-if="canCreateTeam"
+          class="btn btn--primary btn--sm"
+          @click="openCreate"
+        >
+          ＋ 新建团队
+        </button>
       </div>
     </div>
     <div class="page__rule"></div>
@@ -346,7 +357,13 @@ async function copyTeamCode() {
             </div>
           </div>
         </div>
-        <div v-else class="field__hint">还没有团队，用右上角「新建团队」创建第一个。</div>
+        <div v-else class="field__hint">
+          {{
+            canCreateTeam
+              ? '还没有团队，用右上角「新建团队」创建第一个。'
+              : '你还没有加入任何团队，请联系团队管理员邀请你。'
+          }}
+        </div>
 
         <div class="subform">
           <div class="field__hint">

@@ -53,6 +53,7 @@ from django.contrib.auth import get_user_model  # noqa: E402
 from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
 from rest_framework.test import APIClient  # noqa: E402
 
+from apps.accounts.models import UserProfile  # noqa: E402
 from apps.code.models import ChangeSet, CodeReview  # noqa: E402
 from apps.stories.models import BranchCommit, Project, Story  # noqa: E402
 from apps.teams.models import Team, TeamCounter, TeamMember  # noqa: E402
@@ -544,6 +545,16 @@ def main():
     response = lisi.delete(f"/api/v1/teams/{team_id}/")
     assert response.status_code == 403, (response.status_code, response.data)
     checks.append("Git 仓库绑定 / 非法地址拦截 / 删除团队仅限创建者")
+
+    # 团队创建只对团队管理员开放（资格来自平台超管发放的管理员密钥）
+    blocked = lisi.post(
+        "/api/v1/teams/", {"name": "越权团队", "slug": "DENY"}, format="json"
+    )
+    assert blocked.status_code == 403, (blocked.status_code, blocked.data)
+    assert blocked.data["code"] == "TEAM_CREATE_FORBIDDEN", blocked.data
+    zhangsan_profile, _ = UserProfile.objects.get_or_create(user=zhangsan_user)
+    zhangsan_profile.is_team_admin = True
+    zhangsan_profile.save(update_fields=["is_team_admin"])
 
     temp = zhangsan.post(
         "/api/v1/teams/",

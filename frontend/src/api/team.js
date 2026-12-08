@@ -28,4 +28,10 @@ export const teamApi = {
     request(`/teams/${teamId}/invite-code/`, { method: 'POST' }),
   disableInviteCode: (teamId) =>
     request(`/teams/${teamId}/invite-code/`, { method: 'DELETE' }),
+  // 平台超管：团队管理员资格密钥
+  adminKeys: () => request('/platform/team-admin-keys/'),
+  createAdminKey: () =>
+    request('/platform/team-admin-keys/', { method: 'POST' }),
+  revokeAdminKey: (keyId) =>
+    request(`/platform/team-admin-keys/${keyId}/`, { method: 'DELETE' }),
 }

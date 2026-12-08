@@ -13,4 +13,7 @@ export const authApi = {
   inviteInfo: (token) => request(`/auth/register/invite/${token}/`),
   registerByInvite: (token, data) =>
     request(`/auth/register/invite/${token}/`, { method: 'POST', data }),
+  adminKeyInfo: (token) => request(`/auth/register/admin-key/${token}/`),
+  registerByAdminKey: (token, data) =>
+    request(`/auth/register/admin-key/${token}/`, { method: 'POST', data }),
 }
