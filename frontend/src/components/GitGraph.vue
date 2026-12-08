@@ -25,6 +25,9 @@ const props = defineProps({
 const emit = defineEmits(['select'])
 
 const ROW_HEIGHT = 48
+// 行高亮底色：向上留 18、向下留 32，让两行文字（标题 + 元信息）在蒙版里视觉居中
+const ROWBG_TOP = 18
+const ROWBG_HEIGHT = 50
 const LANE_GAP = 26
 const LANE_X0 = 22
 const PAD_TOP = 24
@@ -330,10 +333,10 @@ function select(node) {
           <rect
             class="git-graph__rowbg"
             x="0"
-            :y="row.y - ROW_HEIGHT / 2"
+            :y="row.y - ROWBG_TOP"
             :width="layout.width"
-            :height="ROW_HEIGHT"
-            rx="3"
+            :height="ROWBG_HEIGHT"
+            rx="6"
           />
 
 
@@ -346,10 +349,10 @@ function select(node) {
           <circle v-else :cx="row.x" :cy="row.y" r="4.5" class="git-graph__dot" :fill="row.color" />
           <circle v-if="row.isHead" :cx="row.x" :cy="row.y" r="8" class="git-graph__head-ring" :stroke="row.color" />
 
-          <text :x="layout.shaX" :y="row.y + 4" class="git-graph__sha" :fill="row.color">
+          <text :x="layout.shaX" :y="row.y + 2" class="git-graph__sha" :fill="row.color">
             {{ row.node.short_sha || row.node.sha.slice(0, 8) }}
           </text>
-          <text :x="layout.titleX" :y="row.y + 4" class="git-graph__title">
+          <text :x="layout.titleX" :y="row.y + 2" class="git-graph__title">
             {{ row.title }}
           </text>
           <g
@@ -358,10 +361,10 @@ function select(node) {
             class="git-graph__pill"
             :class="`git-graph__pill--${pill.kind}`"
           >
-            <rect :x="layout.titleX + row.titleW + 10 + pill.x" :y="row.y - 9" :width="pill.w" height="18" rx="9" />
-            <text :x="layout.titleX + row.titleW + 18 + pill.x" :y="row.y + 4">{{ pill.text }}</text>
+            <rect :x="layout.titleX + row.titleW + 10 + pill.x" :y="row.y - 11" :width="pill.w" height="18" rx="9" />
+            <text :x="layout.titleX + row.titleW + 18 + pill.x" :y="row.y + 2">{{ pill.text }}</text>
           </g>
-          <text :x="layout.titleX" :y="row.y + 21" class="git-graph__meta">
+          <text :x="layout.titleX" :y="row.y + 18" class="git-graph__meta">
             {{ row.node.author || '未知作者' }} · {{ formatTime(row.node.committed_at) }} ·
             <tspan class="git-graph__add">+{{ row.node.additions || 0 }}</tspan>
             /

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import TeamFormModal from '../components/TeamFormModal.vue'
@@ -111,29 +111,73 @@ async function deleteTeam(row, event) {
   }
 }
 
-async function search() {
-  if (!keyword.value.trim()) {
+// ---- 添加成员：输入即搜的下拉候选 ----
+const dropdownOpen = ref(false)
+const searching = ref(false)
+const addBox = ref(null)
+let searchTimer = null
+
+const memberUserIds = computed(
+  () => new Set(team.members.map((row) => row.user.id))
+)
+// 已在团队的人不再出现在候选里，避免"能点但必然报错"
+const candidateRows = computed(() =>
+  candidates.value.filter((user) => !memberUserIds.value.has(user.id))
+)
+
+function onKeywordInput() {
+  window.clearTimeout(searchTimer)
+  dropdownOpen.value = true
+  const text = keyword.value.trim()
+  if (!text) {
     candidates.value = []
+    searching.value = false
     return
   }
+  searching.value = true
+  // 停顿 250ms 再查，避免每敲一个字都打接口
+  searchTimer = window.setTimeout(() => runSearch(text), 250)
+}
+
+async function runSearch(text) {
   try {
-    candidates.value = await teamApi.searchUsers(keyword.value.trim())
+    candidates.value = await teamApi.searchUsers(text)
   } catch (err) {
+    candidates.value = []
     toast.notify(err.message, { tone: 'error' })
+  } finally {
+    if (keyword.value.trim() === text) searching.value = false
   }
 }
 
-async function addMember(userId) {
-  busyId.value = userId
+function roleLabel(role) {
+  return ASSIGNABLE_ROLES.find((item) => item.value === role)?.label || role
+}
+
+function handleOutsideClick(event) {
+  if (addBox.value && !addBox.value.contains(event.target)) {
+    dropdownOpen.value = false
+  }
+}
+
+onMounted(() => document.addEventListener('mousedown', handleOutsideClick))
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', handleOutsideClick)
+  window.clearTimeout(searchTimer)
+})
+
+async function addMember(user) {
+  busyId.value = user.id
   try {
     await teamApi.addMember(teamId.value, {
-      user_id: userId,
+      user_id: user.id,
       role: roleToAdd.value,
     })
     await team.refreshMembers()
+    candidates.value = candidates.value.filter((row) => row.id !== user.id)
     keyword.value = ''
-    candidates.value = []
-    toast.notify(`成员已加入，角色：${ROLE_LABELS[roleToAdd.value]}`)
+    dropdownOpen.value = false
+    toast.notify(`${user.username} 已加入，角色：${roleLabel(roleToAdd.value)}`)
   } catch (err) {
     toast.notify(err.message, { tone: 'error' })
   } finally {
@@ -478,34 +522,50 @@ async function copyTeamCode() {
         </div>
 
         <div v-if="canManage" class="subform">
-          <div class="field__label">添加成员</div>
-          <div class="subform__row">
-            <input
-              v-model="keyword"
-              class="underline-input"
-              placeholder="按用户名或邮箱搜索"
-              @keyup.enter="search"
-            />
-            <select v-model="roleToAdd" class="underline-select subform__role" aria-label="新成员角色">
-              <option v-for="item in ASSIGNABLE_ROLES" :key="item.value" :value="item.value">
-                {{ item.label }}
-              </option>
-            </select>
-            <button class="btn btn--sm" @click="search">搜索</button>
+          <div class="subform__head">
+            <span class="field__label">添加成员</span>
+            <span class="field__hint">
+              输入用户名或邮箱，从下拉结果里选择；已在团队的人不会出现
+            </span>
           </div>
-          <div v-if="candidates.length" class="candidate-list">
-            <button
-              v-for="user in candidates"
-              :key="user.id"
-              class="candidate-row"
-              :disabled="busyId === user.id"
-              @click="addMember(user.id)"
-            >
-              <span>{{ user.username }}</span>
-              <span class="u-label">添加 ＋</span>
-            </button>
+          <div ref="addBox" class="add-member">
+            <div class="add-member__row">
+              <input
+                v-model="keyword"
+                class="underline-input add-member__input"
+                placeholder="搜索用户名或邮箱"
+                @input="onKeywordInput"
+                @focus="dropdownOpen = true"
+              />
+              <select
+                v-model="roleToAdd"
+                class="underline-select add-member__role"
+                aria-label="新成员角色"
+              >
+                <option v-for="item in ASSIGNABLE_ROLES" :key="item.value" :value="item.value">
+                  {{ item.label }}
+                </option>
+              </select>
+            </div>
+            <div v-if="dropdownOpen" class="add-member__menu">
+              <div v-if="searching" class="add-member__empty">搜索中…</div>
+              <template v-else-if="candidateRows.length">
+                <button
+                  v-for="user in candidateRows"
+                  :key="user.id"
+                  class="add-member__option"
+                  :disabled="busyId === user.id"
+                  @mousedown.prevent="addMember(user)"
+                >
+                  <span class="add-member__name">{{ user.username }}</span>
+                  <span class="add-member__hint">添加为{{ roleLabel(roleToAdd) }}</span>
+                </button>
+              </template>
+              <div v-else class="add-member__empty">
+                {{ keyword.trim() ? '没有匹配的用户，或对方已在团队中' : '输入关键字开始搜索' }}
+              </div>
+            </div>
           </div>
-          <div v-else-if="keyword.trim()" class="field__hint">没有匹配的用户</div>
         </div>
 
         <div v-if="canManage" class="subform">
@@ -794,21 +854,59 @@ async function copyTeamCode() {
   background: transparent;
   font-size: var(--fs-label);
 }
-.candidate-list {
-  margin-top: var(--space-2);
-  border-top: 1px solid var(--line-hair);
-}
-.candidate-row {
+.subform__head {
   display: flex;
-  justify-content: space-between;
-  width: 100%;
-  border: 0;
-  border-bottom: 1px solid var(--line-hair);
-  background: transparent;
-  padding: var(--space-2) 0;
-  text-align: left;
+  flex-direction: column;
+  gap: var(--space-1);
 }
-.candidate-row:hover:not(:disabled) { background: var(--bg-sunken); }
+.add-member { position: relative; }
+.add-member__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.add-member__input { flex: 1; }
+.add-member__role {
+  flex: 0 0 140px;
+  font-size: var(--fs-label);
+}
+.add-member__menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--line-base);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg-surface) 96%, transparent);
+  box-shadow: var(--shadow-2);
+  backdrop-filter: blur(12px);
+}
+.add-member__option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.add-member__option:hover:not(:disabled) { background: var(--bg-sunken); }
+.add-member__option:disabled { opacity: 0.55; cursor: not-allowed; }
+.add-member__name { font-size: var(--fs-body); color: var(--ink); }
+.add-member__hint { font-size: 11px; color: var(--accent-blue); }
+.add-member__empty {
+  padding: var(--space-3);
+  font-size: var(--fs-label);
+  color: var(--ink-3);
+}
 @media (max-width: 992px) {
   .grid { grid-template-columns: 1fr; }
   .page__head { flex-direction: column; align-items: flex-start; }
