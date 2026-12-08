@@ -598,6 +598,24 @@ setup_repo() {
   fi
 }
 
+setup_git_safety() {
+  step "5.5/9 git 信任目录"
+  if ! command -v git >/dev/null 2>&1; then
+    warn "未安装 git，跳过"
+    return 0
+  fi
+  # 代码目录属于部署用户，平台却可能用别的账号 SSH 进来探测/发版；
+  # 不加这一条，非属主账号执行 git 会因 dubious ownership 直接失败，
+  # 用户看到的就是"代码检出：未检出"。
+  if run git config --system --get-all safe.directory 2>/dev/null | grep -qxF "$APP_DIR"; then
+    ok "git 信任目录已包含 $APP_DIR"
+  else
+    run git config --system --add safe.directory "$APP_DIR" \
+      && ok "已把 $APP_DIR 加入系统级 git 信任目录" \
+      || warn "写入系统级 safe.directory 失败：非属主账号探测会报 dubious ownership"
+  fi
+}
+
 # --------------------------------------------------------------------------- #
 # 6. 数据库
 # --------------------------------------------------------------------------- #
@@ -1053,6 +1071,7 @@ install_mysql_server
 setup_user
 setup_dirs
 setup_repo
+setup_git_safety
 setup_db
 setup_nginx
 setup_service
@@ -1070,6 +1089,7 @@ say "  地址        : <这台服务器的公网 IP>"
 say "  SSH 端口    : 22"
 say "  登录用户    : $DEPLOY_USER"
 say "  凭据        : 你提供给 --ssh-pubkey 的那把私钥（密码登录则用系统密码）"
+say "  提醒        : 平台里的「登录用户」请填 $DEPLOY_USER（其他账号没有代码目录写权限）"
 say "  工作目录    : $BACKEND_DIR"
 say "  前端产物    : $WEB_ROOT"
 say "  服务名      : $SERVICE_NAME"
