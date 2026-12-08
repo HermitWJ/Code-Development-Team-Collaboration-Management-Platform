@@ -6,6 +6,7 @@
 3. 每次调用都有超时，坏仓库不会把 worker 线程拖死。
 """
 
+import fcntl
 import os
 import re
 import shutil
@@ -20,11 +21,19 @@ from apps.common.exceptions import ApiError
 from apps.common.validators import BRANCH_PATTERN, is_safe_clone_source
 
 GIT_TIMEOUT = 60
-CLONE_TIMEOUT = 600
-# 读接口里顺手做一次增量拉取的超时：拉不动就用本地镜像，不拖慢页面
-READ_FETCH_TIMEOUT = 15
+CLONE_TIMEOUT = 300
+# 读接口里顺手做一次增量拉取的超时：GitHub 抖动时一次握手能拖到 20 秒以上，
+# 卡在 15 秒会把本来能拉通的请求判成失败，所以放宽到 45 秒（后台线程，不挡页面）
+READ_FETCH_TIMEOUT = 45
 # 后台拉取冷却：同一镜像 60 秒内只拉一次，避免每次翻页都等网络
 READ_FETCH_INTERVAL = 60
+# 远端操作的重试次数与退避基数：网络抖一下就断的请求，重连一次基本就通了
+GIT_RETRY_ATTEMPTS = 3
+GIT_RETRY_BACKOFF = 3
+# 镜像仓库应有的 refspec；缺了它 fetch 只会写 FETCH_HEAD，refs 永远长不出来
+MIRROR_REFSPEC = "+refs/*:refs/*"
+# 成功克隆/更新过的标记：空壳目录（克隆被打断）没有它，不能被当成可用镜像
+MIRROR_MARKER = ".collab-mirror-ok"
 _FETCH_LOCK = threading.Lock()
 _FETCHING = set()
 _LAST_FETCH = {}
@@ -43,6 +52,20 @@ def git_binary():
     return path
 
 
+def _git_env():
+    """git 子进程的公共环境。
+
+    私有仓库缺凭证时不能让 git 卡在账号密码提示上；连接假死也要尽快失败，
+    交给上层重试，否则 worker 线程会一直挂到 gunicorn 的 timeout 被杀。
+    """
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15")
+    env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
+    env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "30")
+    return env
+
+
 def _run(args, timeout=GIT_TIMEOUT):
     try:
         return subprocess.run(
@@ -53,11 +76,121 @@ def _run(args, timeout=GIT_TIMEOUT):
             check=False,
             encoding="utf-8",
             errors="replace",
+            env=_git_env(),
         )
     except subprocess.TimeoutExpired:
         raise ApiError(400, "GIT_TIMEOUT", f"git 命令超时：{args[1] if len(args) > 1 else args[0]}")
     except OSError:
         raise ApiError(400, "GIT_FAILED", "无法执行 git 命令")
+
+
+def _run_net(args, timeout=GIT_TIMEOUT, attempts=GIT_RETRY_ATTEMPTS):
+    """远端操作带重试：GitHub 抖动时重连一次通常就好了。"""
+    result = None
+    for index in range(attempts):
+        try:
+            result = _run(args, timeout=timeout)
+        except ApiError:
+            if index == attempts - 1:
+                raise
+        else:
+            if result.returncode == 0:
+                return result
+        if index < attempts - 1:
+            time.sleep(GIT_RETRY_BACKOFF * (index + 1))
+    return result
+
+
+def _try_lock(path):
+    """镜像级互斥：gunicorn 多个 worker 和同步 worker 会同时拉同一个仓库。"""
+    try:
+        handle = open(str(path / ".collab-fetch.lock"), "a+")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _git_config(path, key):
+    result = _run([git_binary(), "-C", str(path), "config", "--get", key])
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def _mirror_ready(path, url=None):
+    """镜像是不是一份能用的仓库。
+
+    只看 HEAD 存在不够：克隆被打断会留下空壳（没有 refspec、没有 ref），
+    之后每次 fetch 只写 FETCH_HEAD，refs 永远长不出来，页面就一直拿不到提交树。
+    所以还要求「这份镜像是成功克隆/更新过的」。
+    """
+    if not (path / "HEAD").exists():
+        return False
+    if url and _git_config(path, "remote.origin.url") != url:
+        return False
+    refspec = _git_config(path, "remote.origin.fetch")
+    refs = _run(
+        [git_binary(), "-C", str(path), "for-each-ref", "--count=1", "refs/"]
+    ).stdout.strip()
+    if not refspec:
+        # 对象还在、只是缺 refspec：补上即可，不必整仓重克隆
+        if not refs:
+            return False
+        _run(
+            [git_binary(), "-C", str(path), "config",
+             "remote.origin.fetch", MIRROR_REFSPEC]
+        )
+        return True
+    if refs:
+        return True
+    # 远端确实还没有提交时也是合法的空镜像，但只有成功克隆过才算数
+    return (path / MIRROR_MARKER).exists()
+
+
+def _clone_mirror(url, path):
+    git = git_binary()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(path, ignore_errors=True)
+    result = _run_net(
+        [git, "clone", "--mirror", "--quiet", url, str(path)],
+        timeout=CLONE_TIMEOUT,
+        attempts=2,
+    )
+    if result.returncode != 0:
+        shutil.rmtree(path, ignore_errors=True)
+        raise ApiError(
+            400, "GIT_CLONE_FAILED", f"克隆仓库失败：{result.stderr.strip()[:180]}"
+        )
+    if _git_config(path, "remote.origin.fetch") != MIRROR_REFSPEC:
+        _run(
+            [git, "-C", str(path), "config", "remote.origin.fetch", MIRROR_REFSPEC]
+        )
+    (path / MIRROR_MARKER).touch()
+    return path
+
+
+def _fetch_mirror(path, timeout=READ_FETCH_TIMEOUT, attempts=2):
+    """增量拉取；别的进程正在拉时返回 None，调用方直接用本地 refs。"""
+    handle = _try_lock(path)
+    if handle is None:
+        return None
+    try:
+        result = _run_net(
+            [git_binary(), "-C", str(path), "remote", "update", "--prune"],
+            timeout=timeout,
+            attempts=attempts,
+        )
+        if result is not None and result.returncode == 0:
+            (path / MIRROR_MARKER).touch()
+        return result
+    finally:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
 
 
 def validate_branch(name):
@@ -100,28 +233,12 @@ def safe_remote_url(url):
 def ensure_mirror(project):
     """保证本地有一份镜像仓库；没有就克隆，已有就更新。"""
     url = safe_remote_url(clone_url_of(project))
-    git = git_binary()
     path = mirror_path(project)
-    if (path / "HEAD").exists():
-        # 仓库地址变了，旧镜像里的提交已经对不上，直接作废重建
-        current = _run(
-            [git, "-C", str(path), "config", "--get", "remote.origin.url"]
-        ).stdout.strip()
-        if current != url:
-            shutil.rmtree(path, ignore_errors=True)
-    if not (path / "HEAD").exists():
-        result = _run(
-            [git, "clone", "--mirror", "--quiet", url, str(path)], timeout=CLONE_TIMEOUT
-        )
-        if result.returncode != 0:
-            raise ApiError(
-                400, "GIT_CLONE_FAILED", f"克隆仓库失败：{result.stderr.strip()[:180]}"
-            )
-        return path
-    result = _run(
-        [git, "-C", str(path), "remote", "update", "--prune"], timeout=CLONE_TIMEOUT
-    )
-    if result.returncode != 0:
+    if not _mirror_ready(path, url):
+        # 地址变了，或者上次克隆被打断只留下空壳：旧镜像对不上，直接作废重建
+        return _clone_mirror(url, path)
+    result = _fetch_mirror(path, timeout=CLONE_TIMEOUT, attempts=2)
+    if result is not None and result.returncode != 0:
         raise ApiError(
             400, "GIT_FETCH_FAILED", f"更新仓库失败：{result.stderr.strip()[:180]}"
         )
@@ -132,7 +249,7 @@ def remote_branches(url):
     """列出远端分支：创建项目时用来验证仓库地址是否可用。"""
     url = safe_remote_url(url)
     git = git_binary()
-    result = _run([git, "ls-remote", "--heads", url], timeout=GIT_TIMEOUT)
+    result = _run_net([git, "ls-remote", "--heads", url], timeout=GIT_TIMEOUT)
     if result.returncode != 0:
         raise ApiError(400, "REPO_UNREACHABLE", "仓库不可达，请检查地址与只读凭证")
     rows = []
@@ -378,11 +495,7 @@ def _kick_remote_update(path):
 
     def worker():
         try:
-            git = git_binary()
-            _run(
-                [git, "-C", key, "remote", "update", "--prune"],
-                timeout=READ_FETCH_TIMEOUT,
-            )
+            _fetch_mirror(path, timeout=READ_FETCH_TIMEOUT, attempts=2)
         except (ApiError, OSError):
             pass
         finally:
@@ -402,14 +515,10 @@ def mirror_if_ready(project, block=False):
     """
     path = mirror_path(project)
     key = str(path)
-    if (path / "HEAD").exists():
+    if _mirror_ready(path):
         if block:
             try:
-                git = git_binary()
-                _run(
-                    [git, "-C", key, "remote", "update", "--prune"],
-                    timeout=READ_FETCH_TIMEOUT,
-                )
+                _fetch_mirror(path, timeout=READ_FETCH_TIMEOUT, attempts=2)
             except (ApiError, OSError):
                 pass
             _LAST_FETCH[key] = time.time()
