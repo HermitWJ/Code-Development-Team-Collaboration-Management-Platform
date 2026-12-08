@@ -111,12 +111,21 @@ class AgentListCreateView(TeamContextMixin, APIView):
                 "env_key_available": bool(agent_service.env_key()),
                 # 平台配置面：工具目录、运行时、输出契约与 MCP 入口
                 "tools": agent_service.tools_catalog(),
+                "tool_packs": agent_service.tool_packs(),
                 "runtimes": spec_mod.RUNTIMES,
                 "tool_modes": spec_mod.TOOL_MODES,
                 "contracts": spec_mod.OUTPUT_CONTRACTS,
+                # 场景只是输入建议，允许用户自定义；模板需手动套用
                 "scenes": [
-                    {"value": value, "label": label}
-                    for value, label in Agent.KIND_CHOICES
+                    {
+                        "value": item["value"],
+                        "label": item["label"],
+                        "summary": item["summary"],
+                        "prompt_template": spec_mod.prompt_template_for(
+                            item["value"]
+                        ),
+                    }
+                    for item in spec_mod.SCENE_PRESETS
                 ],
                 "default_instructions": spec_mod.BASE_REVIEW_INSTRUCTIONS,
                 "mcp_endpoint": runtime_mod.mcp_public_endpoint(),

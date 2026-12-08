@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { agentApi } from '../api/agent'
+import ComboBox from '../components/ComboBox.vue'
 import { useToastStore } from '../stores/toast'
 
 const route = useRoute()
@@ -14,16 +15,16 @@ const agentId = computed(() => Number(route.params.agentId) || 0)
 const isNew = computed(() => !agentId.value)
 
 const STATUS_LABELS = { draft: '草稿', published: '已发布', archived: '已归档' }
-const KIND_OPTIONS = [
-  { value: 'code_review', label: '代码评审' },
-  { value: 'pr_assistant', label: 'PR 说明生成' },
-  { value: 'general', label: '通用问答' },
+// 接口不可用时的兜底建议；正常以后端返回的 scenes / providers 为准
+const FALLBACK_SCENES = [
+  { value: 'code_review', label: '代码评审', summary: '' },
+  { value: 'pr_assistant', label: 'PR 说明生成', summary: '' },
+  { value: 'general', label: '通用问答', summary: '' },
 ]
-const PROVIDER_OPTIONS = [
+const FALLBACK_PROVIDERS = [
   { value: 'deepseek', label: 'DeepSeek' },
   { value: 'openai_compat', label: 'OpenAI 兼容接口' },
   { value: 'hunyuan', label: '腾讯混元' },
-  { value: 'fixture', label: '本地桩（仅联调）' },
 ]
 
 const TABS = [
@@ -34,6 +35,9 @@ const TABS = [
 const tab = ref('config')
 const meta = reactive({
   tools: [],
+  toolPacks: [],
+  providers: [],
+  scenes: [],
   runtimes: [],
   toolModes: [],
   contracts: [],
@@ -91,13 +95,17 @@ const loading = ref(false)
 const presets = ref({})
 const envKeyAvailable = ref(false)
 const defaultInstructions = ref('')
-
 const modelOptions = computed(() => {
   const list = presets.value[form.provider]?.models || []
   if (form.model && !list.includes(form.model)) return [form.model, ...list]
   return list
 })
 const presetNote = computed(() => presets.value[form.provider]?.note || '')
+const runtimeLabel = computed(
+  () =>
+    meta.runtimes.find((item) => item.value === runtimeForm.runtime)?.label ||
+    runtimeForm.runtime
+)
 const keyPlaceholder = computed(() => {
   if (saved.value) {
     return envKeyAvailable.value
@@ -109,11 +117,68 @@ const keyPlaceholder = computed(() => {
     : '填写模型的 API Key'
 })
 
-function onProviderChange() {
-  const preset = presets.value[form.provider]
+// 场景 / 服务商：建议项只负责带出默认，最终以用户输入为准
+const sceneOptions = computed(() => {
+  const rows = meta.scenes.length ? meta.scenes : FALLBACK_SCENES
+  const list = rows.map((item) => ({
+    value: item.value,
+    label: item.label,
+    hint: item.summary || '',
+  }))
+  if (form.kind && !list.some((item) => item.value === form.kind)) {
+    list.unshift({ value: form.kind, label: form.kind, hint: '自定义场景' })
+  }
+  return list
+})
+const providerOptions = computed(() => {
+  const rows = meta.providers.length ? meta.providers : FALLBACK_PROVIDERS
+  const list = rows.map((item) => ({
+    value: item.value,
+    label: item.label,
+    hint: presets.value[item.value]?.base_url || '',
+  }))
+  if (form.provider && !list.some((item) => item.value === form.provider)) {
+    list.unshift({ value: form.provider, label: form.provider, hint: '自定义服务商' })
+  }
+  return list
+})
+const sceneHint = computed(() => {
+  const hit = meta.scenes.find((item) => item.value === form.kind)
+  if (hit?.summary) return hit.summary
+  if (form.kind) return '自定义场景：名称会原样保存，供团队内识别。'
+  return '可从建议中选择，也可以直接输入团队自己的场景名。'
+})
+const sceneTemplate = computed(() => {
+  const hit = meta.scenes.find((item) => item.value === form.kind)
+  if (hit?.prompt_template) return hit.prompt_template
+  if (form.kind === 'code_review') return defaultInstructions.value
+  return ''
+})
+
+function onProviderChange({ value, previous }) {
+  const preset = presets.value[value]
   if (!preset) return
-  form.base_url = preset.base_url || ''
-  form.model = (preset.models || [])[0] || ''
+  const prev = presets.value[previous]
+  const knownUrls = new Set(
+    Object.values(presets.value)
+      .map((item) => (item.base_url || '').replace(/\/$/, ''))
+      .filter(Boolean)
+  )
+  const url = form.base_url.trim().replace(/\/$/, '')
+  if (!url || url === (prev?.base_url || '').replace(/\/$/, '') || knownUrls.has(url)) {
+    form.base_url = preset.base_url || ''
+  }
+  const knownModels = new Set(
+    Object.values(presets.value).flatMap((item) => item.models || [])
+  )
+  const model = form.model.trim()
+  if (!model || knownModels.has(model)) {
+    form.model = (preset.models || [])[0] || ''
+  }
+}
+
+function onSceneChange() {
+  initPacks()
 }
 
 async function loadMeta() {
@@ -122,18 +187,18 @@ async function loadMeta() {
     presets.value = data.presets || {}
     envKeyAvailable.value = !!data.env_key_available
     meta.tools = data.tools || []
+    meta.toolPacks = data.tool_packs || []
+    meta.providers = data.providers || []
+    meta.scenes = data.scenes || []
     meta.runtimes = data.runtimes || []
     meta.toolModes = data.tool_modes || []
     meta.contracts = data.contracts || []
     meta.mcpEndpoint = data.mcp_endpoint || ''
     defaultInstructions.value = data.default_instructions || ''
-    if (!runtimeForm.toolAllow.length) {
-      runtimeForm.toolAllow = meta.tools
-        .filter((item) => item.read_only)
-        .map((item) => item.name)
-    }
+    initPacks()
   } catch (err) {
     presets.value = {}
+    initPacks()
   }
 }
 
@@ -176,7 +241,29 @@ function fillForm(row) {
   runtimeForm.timeout = limits.timeout_seconds ?? 300
   runtimeForm.tokenBudget = limits.token_budget ?? 60000
   remoteDirty.value = row.has_unpublished_changes !== false
+  initPacks()
   markClean()
+}
+
+function insertTemplate() {
+  const template = sceneTemplate.value
+  if (!template) {
+    toast.notify('该场景暂无推荐模板，可直接输入自己的提示词', { tone: 'error' })
+    return
+  }
+  const label = meta.scenes.find((item) => item.value === form.kind)?.label || form.kind
+  if (
+    form.prompt.trim() &&
+    !window.confirm(`将用「${label}」模板覆盖当前系统提示词，继续？`)
+  ) {
+    return
+  }
+  form.prompt = template
+}
+
+function clearPrompt() {
+  if (form.prompt.trim() && !window.confirm('确定清空系统提示词吗？')) return
+  form.prompt = ''
 }
 
 function snapshot() {
@@ -195,14 +282,14 @@ const isDirty = computed(() => localDirty.value || remoteDirty.value)
 
 async function loadAgent() {
   if (isNew.value) {
-    // 新建时用默认厂商的预设值预填，避免手输地址与模型
+    // 新建只带出服务商建议值；系统提示词保持为空，由使用者自己写，
+    // 避免把某个智能体的提示词当成所有新智能体的默认值。
     const preset = presets.value[form.provider]
     if (preset) {
       form.base_url = preset.base_url || ''
       form.model = (preset.models || [])[0] || ''
     }
-    // 系统提示词默认灌入平台模板，之后由使用方在平台上自行修改
-    form.prompt = defaultInstructions.value || form.prompt
+    initPacks()
     return
   }
   loading.value = true
@@ -443,6 +530,93 @@ function toggleTool(name) {
   else runtimeForm.toolAllow.push(name)
 }
 
+// 工具按能力包分组：默认全部收起为未勾选，包内支持一键全选 / 取消全选
+const toolPacks = computed(() => {
+  if (meta.toolPacks.length) return meta.toolPacks
+  if (!meta.tools.length) return []
+  return [
+    {
+      key: 'all',
+      label: '可用工具',
+      summary: '',
+      scenes: [],
+      tools: meta.tools,
+      tool_count: meta.tools.length,
+    },
+  ]
+})
+const openPacks = ref({})
+
+function initPacks() {
+  const next = {}
+  let opened = false
+  for (const pack of toolPacks.value) {
+    next[pack.key] = packAdapted(pack) && !opened
+    if (next[pack.key]) opened = true
+  }
+  openPacks.value = next
+}
+
+function isPackOpen(key) {
+  return !!openPacks.value[key]
+}
+
+function togglePackOpen(key) {
+  openPacks.value = { ...openPacks.value, [key]: !openPacks.value[key] }
+}
+
+function setAllPacks(open) {
+  const next = {}
+  for (const pack of toolPacks.value) next[pack.key] = open
+  openPacks.value = next
+}
+
+function packNames(pack) {
+  return (pack.tools || []).map((item) => item.name)
+}
+
+function packSelectedCount(pack) {
+  return packNames(pack).filter((name) => runtimeForm.toolAllow.includes(name)).length
+}
+
+function packAllSelected(pack) {
+  const names = packNames(pack)
+  return names.length > 0 && names.every((name) => runtimeForm.toolAllow.includes(name))
+}
+
+function packPartial(pack) {
+  const count = packSelectedCount(pack)
+  return count > 0 && count < packNames(pack).length
+}
+
+function togglePack(pack) {
+  if (runtimeForm.toolMode === 'none') return
+  const names = packNames(pack)
+  const selected = new Set(runtimeForm.toolAllow)
+  if (names.every((name) => selected.has(name))) {
+    names.forEach((name) => selected.delete(name))
+  } else {
+    names.forEach((name) => selected.add(name))
+  }
+  runtimeForm.toolAllow = [...selected]
+}
+
+function packSceneLabel(pack) {
+  if (!pack.scenes?.length) return '全部场景'
+  return pack.scenes
+    .map((value) => meta.scenes.find((item) => item.value === value)?.label || value)
+    .join(' / ')
+}
+
+function packAdapted(pack) {
+  if (!pack.scenes?.length && !pack.keywords?.length) return true
+  if (pack.scenes?.includes(form.kind)) return true
+  const scene = (form.kind || '').toLowerCase()
+  return (pack.keywords || []).some((word) =>
+    scene.includes(String(word).toLowerCase())
+  )
+}
+
 async function loadMetrics() {
   if (isNew.value) return
   metricsBusy.value = true
@@ -559,47 +733,78 @@ onMounted(async () => {
     </div>
 
     <div v-if="tab === 'config'" class="editor">
-      <section class="pane">
+      <section class="pane pane--prompt">
         <div class="pane__head">
           <h2 class="card__title">系统提示词</h2>
-          <span class="u-label">{{ form.prompt.length }} 字</span>
+          <div class="pane__head-ops">
+            <span class="u-label">{{ form.prompt.length }} 字</span>
+            <button
+              class="btn btn--sm"
+              :disabled="!sceneTemplate"
+              :title="
+                sceneTemplate
+                  ? '把当前场景的推荐模板写入系统提示词，可再修改'
+                  : '当前场景暂无推荐模板，可直接输入'
+              "
+              @click="insertTemplate"
+            >
+              套用模板
+            </button>
+            <button
+              v-if="form.prompt"
+              class="btn btn--quiet btn--sm"
+              @click="clearPrompt"
+            >
+              清空
+            </button>
+          </div>
         </div>
+        <p class="field__hint pane__hint">
+          这是当前智能体自己的角色设定，新建时留空；不会套用其他智能体的提示词。
+          预置场景可点「套用模板」起手，再按团队要求修改。
+        </p>
         <textarea
           v-model="form.prompt"
           class="prompt-input"
-          placeholder="完整系统提示词，例如：你是资深代码评审员，重点检查越权、空数据分支与重复实现……"
+          placeholder="写下这个智能体的角色、关注点与表达要求。例如：你是审计日志评审员，重点检查越权、空数据分支与重复实现……"
         ></textarea>
         <p class="field__hint">
-          完整提示词保存在智能体规格里，随版本发布，不再写死后端代码。硬规则（只评改动行、三态结论、行号校验）仍由运行时强制执行，提示词改不掉。
+          完整提示词随版本发布，不再写死后端代码。硬规则（只评改动行、三态结论、行号校验）仍由运行时强制执行，提示词改不掉。
         </p>
       </section>
 
       <section class="pane">
         <div class="pane__head">
           <h2 class="card__title">关联配置</h2>
+          <span class="u-label">场景与模型</span>
         </div>
 
         <div class="block">
           <div class="block__label">基本信息</div>
-          <label class="field">
-            <span class="field__label">名称</span>
-            <input v-model="form.name" class="underline-input" placeholder="如：审计日志评审员" />
-          </label>
-          <label class="field">
-            <span class="field__label">英文名</span>
-            <input
-              v-model="form.slug"
-              class="underline-input"
-              placeholder="如 review-bot（小写字母开头，3~16 位）"
-            />
-          </label>
+          <div class="row">
+            <label class="field field--half">
+              <span class="field__label">名称</span>
+              <input v-model="form.name" class="underline-input" placeholder="如：审计日志评审员" />
+            </label>
+            <label class="field field--half">
+              <span class="field__label">英文名</span>
+              <input
+                v-model="form.slug"
+                class="underline-input"
+                placeholder="如 review-bot（3~16 位）"
+              />
+            </label>
+          </div>
           <label class="field">
             <span class="field__label">接入场景</span>
-            <select v-model="form.kind" class="underline-select">
-              <option v-for="item in KIND_OPTIONS" :key="item.value" :value="item.value">
-                {{ item.label }}
-              </option>
-            </select>
+            <ComboBox
+              v-model="form.kind"
+              :options="sceneOptions"
+              placeholder="选择或输入场景，如 AICR 评审"
+              empty-hint="没有匹配的场景，直接输入团队自己的场景名即可"
+              @change="onSceneChange"
+            />
+            <span class="field__hint">{{ sceneHint }}</span>
           </label>
           <label class="field">
             <span class="field__label">标签</span>
@@ -621,62 +826,76 @@ onMounted(async () => {
 
         <div class="block">
           <div class="block__label">模型设置</div>
-          <label class="field">
-            <span class="field__label">服务商</span>
-            <select
-              v-model="form.provider"
-              class="underline-select"
-              @change="onProviderChange"
-            >
-              <option v-for="item in PROVIDER_OPTIONS" :key="item.value" :value="item.value">
-                {{ item.label }}
-              </option>
-            </select>
-          </label>
-          <label class="field">
-            <span class="field__label">模型</span>
-            <select v-if="modelOptions.length" v-model="form.model" class="underline-select">
-              <option v-for="item in modelOptions" :key="item" :value="item">
-                {{ item }}
-              </option>
-            </select>
-            <input v-else v-model="form.model" class="underline-input" placeholder="如 deepseek-chat" />
-          </label>
+          <div class="row">
+            <label class="field field--half">
+              <span class="field__label">服务商</span>
+              <ComboBox
+                v-model="form.provider"
+                :options="providerOptions"
+                placeholder="选择或输入服务商"
+                empty-hint="没有匹配的服务商，可直接输入名称并填写接口地址"
+                @change="onProviderChange"
+              />
+            </label>
+            <label class="field field--wide">
+              <span class="field__label">模型</span>
+              <ComboBox
+                v-model="form.model"
+                :options="modelOptions"
+                placeholder="如 deepseek-chat"
+                empty-hint="没有匹配的模型，可直接输入模型名"
+                mono
+              />
+            </label>
+          </div>
           <label class="field">
             <span class="field__label">接口地址</span>
             <input
               v-model="form.base_url"
               class="underline-input"
-              placeholder="选择服务商后自动填好，一般不用改"
+              placeholder="选择服务商后自动带出，可改为自己的网关地址"
             />
           </label>
-          <label class="field">
-            <span class="field__label">API Key</span>
-            <input
-              v-model="form.api_key"
-              class="underline-input"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="keyPlaceholder"
-            />
-          </label>
-          <p v-if="envKeyAvailable || presetNote" class="field__hint">
-            <template v-if="envKeyAvailable">环境变量里已配置 AI_API_KEY，智能体可以不填 Key。</template>
-            <template v-if="presetNote">{{ presetNote }}</template>
-          </p>
           <div class="row">
-            <label class="field field--half">
+            <label class="field field--wide">
+              <span class="field__label">API Key</span>
+              <input
+                v-model="form.api_key"
+                class="underline-input"
+                type="password"
+                autocomplete="new-password"
+                :placeholder="keyPlaceholder"
+              />
+            </label>
+            <label class="field field--narrow">
               <span class="field__label">温度</span>
-              <input v-model.number="form.temperature" class="underline-input" type="number" step="0.1" min="0" max="1" />
+              <input
+                v-model.number="form.temperature"
+                class="underline-input"
+                type="number"
+                step="0.1"
+                min="0"
+                max="1"
+              />
             </label>
           </div>
+          <p class="field__hint">
+            服务商与模型只是建议项：兼容 OpenAI /chat/completions 的端点都能接，
+            最终以你填写的名称、地址与模型为准。
+            <template v-if="envKeyAvailable">
+              环境变量里已配置 AI_API_KEY，智能体可以不填 Key。
+            </template>
+            <template v-if="presetNote">{{ presetNote }}</template>
+          </p>
         </div>
       </section>
 
       <section class="pane pane--preview">
         <div class="pane__head">
           <h2 class="card__title">预览调试</h2>
-          <span class="u-label">{{ form.model || '未选模型' }}</span>
+          <span class="u-label pane__model" :title="form.model">
+            {{ form.model || '未选模型' }}
+          </span>
         </div>
         <div class="chat">
           <div v-if="!messages.length" class="chat__empty u-muted">
@@ -705,7 +924,7 @@ onMounted(async () => {
       <section class="pane">
         <div class="pane__head">
           <h2 class="card__title">执行位置</h2>
-          <span class="u-label u-mono">{{ runtimeForm.runtime }}</span>
+          <span class="u-label">{{ runtimeLabel }}</span>
         </div>
         <label class="field">
           <span class="field__label">运行时</span>
@@ -743,18 +962,42 @@ onMounted(async () => {
             工具白名单与路径黑名单在服务端二次校验。
           </p>
         </div>
-        <label class="check">
+        <div class="runtime-tips">
+          <div class="runtime-tips__item">
+            <span class="runtime-tips__dot" aria-hidden="true"></span>
+            内嵌运行：由本系统直接调用模型，工具通过 MCP 会话按白名单执行。
+          </div>
+          <div class="runtime-tips__item">
+            <span class="runtime-tips__dot" aria-hidden="true"></span>
+            外部平台：执行在外部智能体平台，平台地址与令牌必填。
+          </div>
+          <div class="runtime-tips__item">
+            <span class="runtime-tips__dot" aria-hidden="true"></span>
+            设为默认：同一场景下调用方未指定智能体时，默认用它。
+          </div>
+        </div>
+        <label class="check check--footer">
           <input v-model="form.is_default" type="checkbox" /> 设为该场景的默认智能体
         </label>
       </section>
 
-      <section class="pane">
+      <section class="pane pane--tools">
         <div class="pane__head">
           <h2 class="card__title">工具授权</h2>
-          <span class="u-label">
-            {{ runtimeForm.toolMode === 'none' ? 0 : runtimeForm.toolAllow.length }}
-            / {{ meta.tools.length }}
-          </span>
+          <div class="pane__head-ops">
+            <span class="u-label">
+              {{ runtimeForm.toolMode === 'none' ? 0 : runtimeForm.toolAllow.length }}
+              / {{ meta.tools.length }}
+            </span>
+            <template v-if="toolPacks.length > 1">
+              <button class="btn btn--quiet btn--sm" @click="setAllPacks(true)">
+                展开全部
+              </button>
+              <button class="btn btn--quiet btn--sm" @click="setAllPacks(false)">
+                收起
+              </button>
+            </template>
+          </div>
         </div>
         <label class="field">
           <span class="field__label">授权模式</span>
@@ -765,30 +1008,75 @@ onMounted(async () => {
           </select>
         </label>
         <p class="field__hint">
-          勾选的工具才会出现在 tools/list，模型只能在这些只读能力里自主选择；
-          未授权工具即使被模型点名也会被拒绝。
+          工具按功能类型分包注册，默认全部不勾选。只有勾选的工具才会出现在
+          tools/list，未授权的工具即使被模型点名也会被拒绝。
         </p>
-        <div class="tool-list">
-          <label
-            v-for="tool in meta.tools"
-            :key="tool.name"
-            class="tool-row"
-            :class="{ 'is-off': runtimeForm.toolMode === 'none' }"
+        <div class="tool-packs">
+          <article
+            v-for="pack in toolPacks"
+            :key="pack.key"
+            class="tool-pack"
+            :class="{
+              'is-open': isPackOpen(pack.key),
+              'is-adapted': packAdapted(pack),
+              'is-off': runtimeForm.toolMode === 'none',
+            }"
           >
-            <input
-              type="checkbox"
-              :checked="runtimeForm.toolAllow.includes(tool.name)"
-              :disabled="runtimeForm.toolMode === 'none'"
-              @change="toggleTool(tool.name)"
-            />
-            <span class="tool-row__body">
-              <span class="tool-row__name">
-                {{ tool.title }}
-                <span class="u-label u-mono">{{ tool.name }}</span>
-              </span>
-              <span class="tool-row__desc">{{ tool.description }}</span>
-            </span>
-          </label>
+            <div class="tool-pack__head" @click="togglePackOpen(pack.key)">
+              <label class="tool-pack__check" @click.stop>
+                <input
+                  type="checkbox"
+                  :checked="packAllSelected(pack)"
+                  :indeterminate="packPartial(pack)"
+                  :disabled="runtimeForm.toolMode === 'none'"
+                  @change="togglePack(pack)"
+                />
+              </label>
+              <div class="tool-pack__title">
+                <span class="tool-pack__name">
+                  {{ pack.label }}
+                  <span class="u-label">{{ pack.tool_count }} 项</span>
+                </span>
+                <span class="tool-pack__meta">
+                  <span class="tool-pack__badge" :data-adapted="packAdapted(pack)">
+                    {{ packAdapted(pack) ? '适配当前场景' : '其他场景' }}
+                  </span>
+                  <span class="tool-pack__scene">{{ packSceneLabel(pack) }}</span>
+                </span>
+                <span v-if="pack.summary" class="tool-pack__summary" :title="pack.summary">
+                  {{ pack.summary }}
+                </span>
+              </div>
+              <span class="tool-pack__fold" :class="{ 'is-open': isPackOpen(pack.key) }"></span>
+            </div>
+            <div v-if="isPackOpen(pack.key)" class="tool-pack__body">
+              <label
+                v-for="tool in pack.tools"
+                :key="tool.name"
+                class="tool-row"
+                :class="{ 'is-off': runtimeForm.toolMode === 'none' }"
+              >
+                <input
+                  type="checkbox"
+                  :checked="runtimeForm.toolAllow.includes(tool.name)"
+                  :disabled="runtimeForm.toolMode === 'none'"
+                  @change="toggleTool(tool.name)"
+                />
+                <span class="tool-row__body">
+                  <span class="tool-row__name">
+                    {{ tool.title }}
+                    <span class="u-label u-mono">{{ tool.name }}</span>
+                  </span>
+                  <span class="tool-row__desc" :title="tool.description">
+                    {{ tool.description }}
+                  </span>
+                </span>
+              </label>
+            </div>
+          </article>
+          <div v-if="!toolPacks.length" class="tool-empty">
+            当前还没有注册工具能力；该场景可以先不授权工具直接运行。
+          </div>
         </div>
       </section>
 
@@ -1137,15 +1425,28 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 0.95fr);
   gap: var(--space-4);
-  align-items: start;
+  /* 三列等高：卡片底边对齐，不再出现一长两短 */
+  align-items: stretch;
 }
 .pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 520px;
   border: 1px solid var(--line-hair);
   border-radius: var(--radius-lg);
   background: var(--card-fill);
   box-shadow: var(--shadow-1);
   padding: var(--space-4);
-  min-height: 520px;
+  transition: border-color var(--t-hover) var(--ease-standard),
+    box-shadow var(--t-hover) var(--ease-standard);
+}
+.pane:hover {
+  border-color: color-mix(in srgb, var(--line-lit) 72%, var(--line-hair));
+}
+.pane:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line-hair));
+  box-shadow: var(--shadow-1), 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .pane__head {
   display: flex;
@@ -1155,10 +1456,30 @@ onMounted(async () => {
   margin-bottom: var(--space-3);
   padding-bottom: var(--space-2);
   border-bottom: 1px solid var(--line-hair);
+  flex-shrink: 0;
+}
+.pane__head-ops {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.pane__hint {
+  margin-bottom: var(--space-3);
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+.pane__model {
+  max-width: 52%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .prompt-input {
   width: 100%;
-  min-height: 380px;
+  flex: 1 1 auto;
+  min-height: 320px;
   resize: vertical;
   border: 1px solid var(--line-hair);
   border-radius: var(--radius-sm);
@@ -1167,6 +1488,16 @@ onMounted(async () => {
   font-size: var(--fs-label);
   line-height: 1.8;
   background: var(--bg-sunken);
+  transition: border-color var(--t-hover) var(--ease-standard),
+    box-shadow var(--t-control) var(--ease-standard);
+}
+.prompt-input:hover {
+  border-color: var(--line-lit);
+}
+.prompt-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .block { padding: var(--space-3) 0; border-bottom: 1px solid var(--line-hair); }
 .block:last-child { border-bottom: 0; }
@@ -1178,8 +1509,10 @@ onMounted(async () => {
   margin-bottom: var(--space-2);
 }
 .field { display: block; margin-bottom: var(--space-3); }
-.field--half { flex: 1; }
-.row { display: flex; gap: var(--space-3); }
+.field--half { flex: 1 1 120px; min-width: 0; }
+.field--wide { flex: 1.45 1 150px; min-width: 0; }
+.field--narrow { flex: 0 1 82px; min-width: 74px; }
+.row { display: flex; gap: var(--space-3); flex-wrap: wrap; }
 .check {
   display: inline-flex;
   align-items: center;
@@ -1199,13 +1532,17 @@ onMounted(async () => {
   resize: vertical;
 }
 .chat {
-  height: 380px;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 300px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-2);
   border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
 }
 .chat__empty { margin: auto; text-align: center; font-size: var(--fs-label); }
 .chat__row { display: flex; flex-direction: column; gap: 2px; }
@@ -1259,7 +1596,8 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
   gap: var(--space-4);
-  align-items: start;
+  /* 运行页三张卡片同样等高 */
+  align-items: stretch;
 }
 .panel-grid .pane { min-height: 0; }
 
@@ -1271,14 +1609,152 @@ onMounted(async () => {
   background: var(--bg-sunken);
 }
 .mcp-note code { font-size: 11px; overflow-wrap: anywhere; }
-
-.tool-list {
+.runtime-tips {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  margin-top: var(--space-3);
-  max-height: 420px;
-  overflow-y: auto;
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+}
+.runtime-tips__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--ink-3);
+}
+.runtime-tips__dot {
+  flex-shrink: 0;
+  width: 5px;
+  height: 5px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.check--footer { margin-top: auto; }
+
+.tool-packs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.tool-pack {
+  overflow: hidden;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-sunken) 46%, transparent);
+  transition: border-color var(--t-hover) var(--ease-standard),
+    background-color var(--t-hover) var(--ease-standard);
+}
+.tool-pack:hover {
+  border-color: var(--line-lit);
+}
+.tool-pack.is-adapted {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line-hair));
+}
+.tool-pack.is-open {
+  background: var(--bg-sunken);
+}
+.tool-pack.is-off {
+  opacity: 0.6;
+}
+.tool-pack__head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px var(--space-2);
+  padding: 10px var(--space-3);
+  cursor: pointer;
+  user-select: none;
+}
+.tool-pack__check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  cursor: pointer;
+}
+.tool-pack__title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.tool-pack__name {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--ink);
+  font-size: var(--fs-label);
+  font-weight: 600;
+}
+.tool-pack__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.tool-pack__badge {
+  padding: 0 6px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--ink-3);
+}
+.tool-pack__badge[data-adapted='true'] {
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tool-pack__scene {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--ink-3);
+}
+.tool-pack__summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+.tool-pack__fold {
+  width: 7px;
+  height: 7px;
+  margin-right: 2px;
+  border-right: 1px solid var(--ink-3);
+  border-bottom: 1px solid var(--ink-3);
+  transform: rotate(45deg);
+  transition: transform var(--t-hover) var(--ease-standard);
+}
+.tool-pack__fold.is-open {
+  transform: translateY(-2px) rotate(-135deg);
+}
+.tool-pack__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border-top: 1px solid var(--line-hair);
+}
+.tool-empty {
+  padding: var(--space-4);
+  border: 1px dashed var(--line-base);
+  border-radius: var(--radius-sm);
+  color: var(--ink-3);
+  font-size: var(--fs-label);
+  line-height: 1.7;
+  text-align: center;
 }
 .tool-row {
   display: flex;
@@ -1287,12 +1763,26 @@ onMounted(async () => {
   padding: var(--space-2);
   border: 1px solid var(--line-hair);
   border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-surface) 62%, transparent);
   cursor: pointer;
+  transition: border-color var(--t-hover) var(--ease-standard),
+    background-color var(--t-hover) var(--ease-standard);
+}
+.tool-row:hover {
+  border-color: var(--line-lit);
 }
 .tool-row.is-off { opacity: 0.5; }
 .tool-row__body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .tool-row__name { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-label); }
-.tool-row__desc { font-size: 11px; color: var(--ink-3); line-height: 1.6; }
+.tool-row__desc {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink-3);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 
 .contract-row { display: flex; flex-direction: column; gap: var(--space-2); }
 
@@ -1325,7 +1815,6 @@ onMounted(async () => {
 .stat__hint { font-size: 10px; color: var(--ink-3); }
 
 .bars { display: flex; flex-direction: column; gap: 4px; }
-.pane__head-ops { display: flex; align-items: center; gap: var(--space-2); }
 .bar-row { display: flex; align-items: center; gap: var(--space-2); }
 .bar-row__date { width: 42px; font-size: 10px; color: var(--ink-3); }
 .bar-row__track {
