@@ -190,6 +190,52 @@ repair_repo_link() {
 }
 
 # --------------------------------------------------------------------------- #
+# 仓库属主自愈
+#
+# 只要有人用 root（管理员手工操作、旧脚本、第三方工具）在这个仓库里跑过一次
+# git，.git/objects、.git/refs 下就会留下 root 属主的目录；之后部署用户执行
+# git fetch 必然报 "insufficient permission for adding an object"，日志看起来
+# 却像网络或 GitHub 侧的问题。部署用户由 bootstrap 配了免密 sudo，这里直接
+# 修好再继续，正常用户不该看到这类失败。
+# --------------------------------------------------------------------------- #
+repo_bad_owner() {
+  find "$1" -maxdepth 2 \( ! -user "$(id -un)" -o ! -writable \) -print -quit 2>/dev/null || true
+}
+
+repair_repo_owner() {
+  local dir="$1" repo_root git_dir bad
+  local -a as_root=()
+  git_dir="$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null || true)"
+  repo_root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$git_dir" ] || return 0
+  bad="$(repo_bad_owner "$git_dir")"
+  [ -n "$bad" ] || return 0
+  say "[fix] 仓库存在其他属主/不可写条目：$bad"
+  if [ "$DRY_RUN" = "1" ]; then
+    warn "[dry-run] 将把 git 数据与已跟踪文件改属 $(id -un)"
+    return 0
+  fi
+  if [ "$(id -u)" != "0" ]; then
+    if sudo -n true >/dev/null 2>&1; then
+      as_root=(sudo -n)
+    else
+      warn "当前用户 $(id -un) 没有免密 sudo，无法自动修复仓库属主"
+      return 1
+    fi
+  fi
+  "${as_root[@]}" chown -R "$(id -un):$(id -gn)" "$git_dir" || return 1
+  # 工作区只修 git 跟踪的文件，不动 uploads、logs 等运行时数据
+  ( cd "$repo_root" && git ls-files -z | xargs -0 -r "${as_root[@]}" chown "$(id -un):$(id -gn)" ) || true
+  bad="$(repo_bad_owner "$git_dir")"
+  if [ -n "$bad" ]; then
+    warn "属主修复后仍不可写：$bad"
+    return 1
+  fi
+  say "[fix] 仓库属主已修复为 $(id -un)"
+  return 0
+}
+
+# --------------------------------------------------------------------------- #
 # 环境识别
 # --------------------------------------------------------------------------- #
 detect_env() {
@@ -418,11 +464,25 @@ git_pull() {
     fail "$dir 不在 git 仓库内；请用初始化脚本（--repo）克隆，或检查代码目录属主"
     return 1
   fi
+  if ! repair_repo_owner "$dir"; then
+    fail "代码仓库属主异常且无法自动修复（$(id -un) 缺少免密 sudo）；请用平台管理员账号重跑或联系运维"
+    return 1
+  fi
   export GIT_TERMINAL_PROMPT=0
   export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
   export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-30}"
   if ! git_fetch "$dir"; then
-    fail "git fetch 失败：服务器到 GitHub 不通；可改用 SSH 部署密钥或镜像代理"
+    # 属主被 root 改过的对象/引用同样报 "insufficient permission ... .git/objects"，
+    # 跟网络不通区分开，否则排障会一直往 GitHub 侧找
+    local repo_root git_dir bad
+    repo_root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null || true)
+    git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null || true)
+    bad=$(find "${git_dir:-$dir}" -maxdepth 2 \( ! -user "$(id -un)" -o ! -writable \) -print -quit 2>/dev/null || true)
+    if [ -n "$bad" ]; then
+      fail "git fetch 失败：$bad 属主不是 $(id -un) 或不可写；执行 sudo chown -R $(id -un): ${repo_root:-$dir} 后重试"
+    else
+      fail "git fetch 失败：服务器到 GitHub 不通；可改用 SSH 部署密钥或镜像代理"
+    fi
     return 1
   fi
   if ! git_at "$dir" rev-parse --verify "origin/$branch" >/dev/null 2>&1; then
