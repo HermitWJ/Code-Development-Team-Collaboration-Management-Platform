@@ -633,6 +633,22 @@ def local_skill_root():
     return Path(settings.BASE_DIR).parent / "deploy" / "skill" / "collab-deploy"
 
 
+def skill_digest():
+    """平台侧部署脚本的内容指纹：文件相对路径 + 内容，与 upload_skill 的上传集合一致。"""
+    source = local_skill_root()
+    if not source.is_dir():
+        return ""
+    digest = hashlib.sha256()
+    for path in sorted(source.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        digest.update(path.relative_to(source).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
 def upload_skill(server):
     """把平台自带的部署 Skill 推到服务器，返回远端文件清单。"""
     source = local_skill_root()

@@ -418,7 +418,10 @@ class DeployServerUploadSkillView(TeamContextMixin, APIView):
         server.status = DeployServer.STATUS_ONLINE
         server.last_checked_at = timezone.now()
         server.last_error = ""
-        server.save(update_fields=["status", "last_checked_at", "last_error"])
+        server.skill_digest = remote.skill_digest()
+        server.save(
+            update_fields=["status", "last_checked_at", "last_error", "skill_digest"]
+        )
         return Response({"ok": True, **result})
 
 
