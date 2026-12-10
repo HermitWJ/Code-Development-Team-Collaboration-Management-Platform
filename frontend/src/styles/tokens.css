@@ -39,6 +39,8 @@
   --ink-3: #7B8AA1;
   --line-hair: #202B40;
   --line-base: #33415C;
+  /* 兼容旧页面：`--line` 是 `--line-base` 的别名，避免整条 border 失效 */
+  --line: var(--line-base);
   --line-lit: rgba(150, 185, 235, 0.3);
 
   /* ---------- 强调色：极光青 → 星蓝 → 幽紫 ---------- */
@@ -97,6 +99,7 @@
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  --space-5: 20px;
   --space-6: 24px;
   --space-8: 32px;
   --space-12: 48px;
@@ -124,6 +127,8 @@
     0 2px 4px rgba(0, 0, 0, 0.42), 0 14px 30px -22px rgba(0, 0, 0, 0.95);
   --shadow-2: 0 1px 0 rgba(255, 255, 255, 0.07) inset,
     0 22px 48px -26px rgba(0, 0, 0, 1), 0 0 0 1px rgba(150, 185, 235, 0.1);
+  /* 兼容旧页面：注册页使用的抬升阴影别名 */
+  --shadow-lift: var(--shadow-2);
   --shadow-pop: 0 32px 90px -32px rgba(0, 0, 0, 0.95),
     0 0 0 1px rgba(147, 183, 232, 0.12),
     0 0 60px -20px rgba(91, 157, 249, 0.25);
@@ -176,6 +181,7 @@
   --ink-3: #62748C;
   --line-hair: #E6EDF7;
   --line-base: #C6D4E6;
+  --line: var(--line-base);
   --line-lit: rgba(37, 99, 201, 0.32);
 
   --accent: #0B8068;
@@ -211,6 +217,7 @@
     0 10px 24px -18px rgba(23, 42, 66, 0.42);
   --shadow-2: 0 2px 6px rgba(23, 42, 66, 0.08),
     0 24px 48px -26px rgba(23, 42, 66, 0.5);
+  --shadow-lift: var(--shadow-2);
   --shadow-pop: 0 36px 84px -32px rgba(23, 42, 66, 0.42),
     0 0 0 1px rgba(27, 46, 74, 0.06);
   --shadow-glow: 0 0 0 1px rgba(11, 128, 104, 0.3),

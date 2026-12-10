@@ -308,6 +308,14 @@ class ReviewComment(models.Model):
     )
     # AI 的 P0 只有在人确认后才进入验收门禁，避免 AI 事实上拥有否决权
     confirmed_by_human = models.BooleanField(default=False)
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="confirmed_review_comments",
+    )
+    confirmed_at = models.DateTimeField(null=True, blank=True)
     commit_sha = models.CharField(max_length=64, blank=True, default="")
     resolved = models.BooleanField(default=False)
     resolved_by = models.ForeignKey(

@@ -32,10 +32,12 @@ class AIReviewRun(models.Model):
     TRIGGER_AUTO_FIRST = "auto_first"
     TRIGGER_AUTO_REFRESH = "auto_refresh"
     TRIGGER_MANUAL = "manual"
+    TRIGGER_EXTERNAL = "external"
     TRIGGER_CHOICES = [
         (TRIGGER_AUTO_FIRST, "首次自动评审"),
         (TRIGGER_AUTO_REFRESH, "随提交自动复评"),
         (TRIGGER_MANUAL, "手动复评"),
+        (TRIGGER_EXTERNAL, "外部 MCP 评审"),
     ]
 
     VERDICT_ISSUES = "issues_found"
@@ -54,6 +56,24 @@ class AIReviewRun(models.Model):
     round_no = models.PositiveIntegerField(default=1)
     trigger = models.CharField(
         max_length=16, choices=TRIGGER_CHOICES, default=TRIGGER_MANUAL
+    )
+    # 来源：平台内循环 / 外部 MCP 客户端；历史数据默认 internal
+    ORIGIN_INTERNAL = "internal"
+    ORIGIN_EXTERNAL = "external"
+    ORIGIN_CHOICES = [
+        (ORIGIN_INTERNAL, "平台内执行"),
+        (ORIGIN_EXTERNAL, "外部 MCP"),
+    ]
+    origin = models.CharField(
+        max_length=16, choices=ORIGIN_CHOICES, default=ORIGIN_INTERNAL
+    )
+    external_client = models.CharField(max_length=64, blank=True, default="")
+    mcp_token = models.ForeignKey(
+        "mcp.McpToken",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="review_runs",
     )
     # 手动复评时可以附带一句关注点，进 prompt，不进结果
     focus = models.CharField(max_length=200, blank=True, default="")

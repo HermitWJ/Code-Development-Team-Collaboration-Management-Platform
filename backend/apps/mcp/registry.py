@@ -1,0 +1,89 @@
+"""MCP 端点与工具注册表。
+
+端点、工具、scope 由代码随版本发布，团队页面只做发现与授权，不能新增工具。
+"""
+
+from apps.mcp.scopes import role_allows
+from apps.mcp.tools import delivery, review, story
+
+
+def _tool_public(tool):
+    return {
+        "name": tool["name"],
+        "title": tool["title"],
+        "description": tool["description"],
+        "scope": tool["scope"],
+        "read_only": bool(tool.get("read_only")),
+        "inputSchema": tool.get("parameters") or {"type": "object", "properties": {}},
+    }
+
+
+ENDPOINTS = [
+    {
+        "key": "story",
+        "name": "需求单 MCP",
+        "description": "创建、查询、修改需求单，推进状态并读取验收门禁。",
+        "path": "/api/v1/mcp/story/",
+        "status": "available",
+        "tools": story.TOOLS,
+    },
+    {
+        "key": "review",
+        "name": "代码评审 MCP",
+        "description": "读取变更集与 diff、提交多轮评审、下评审结论。",
+        "path": "/api/v1/mcp/review/",
+        "status": "available",
+        "tools": review.TOOLS,
+    },
+    {
+        "key": "delivery",
+        "name": "流水线部署 MCP",
+        "description": "预检、运行流水线、跟踪部署状态与日志、回退。",
+        "path": "/api/v1/mcp/delivery/",
+        "status": "available",
+        "tools": delivery.TOOLS,
+    },
+]
+
+ENDPOINT_BY_KEY = {item["key"]: item for item in ENDPOINTS}
+TOOL_BY_ENDPOINT = {
+    item["key"]: {tool["name"]: tool for tool in item["tools"]}
+    for item in ENDPOINTS
+}
+
+
+def endpoint(key):
+    return ENDPOINT_BY_KEY.get(key)
+
+
+def tools_for(key, role=None):
+    rows = ENDPOINT_BY_KEY.get(key, {}).get("tools") or []
+    if role is None:
+        return list(rows)
+    return [tool for tool in rows if role_allows(tool["scope"], role)]
+
+
+def tool_for(key, name):
+    return TOOL_BY_ENDPOINT.get(key, {}).get(name)
+
+
+def catalog_payload(role):
+    endpoints = []
+    for item in ENDPOINTS:
+        tools = [
+            dict(_tool_public(tool), allowed=role_allows(tool["scope"], role))
+            for tool in item["tools"]
+        ]
+        endpoints.append(
+            {
+                "key": item["key"],
+                "name": item["name"],
+                "description": item["description"],
+                "path": item["path"],
+                "status": item["status"],
+                "tool_count": len(tools),
+                "scopes": sorted({tool["scope"] for tool in item["tools"]}),
+                "tools": tools,
+            }
+        )
+    return endpoints

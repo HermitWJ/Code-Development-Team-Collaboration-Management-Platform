@@ -83,7 +83,14 @@ urlpatterns = [
     path("api/v1/teams/<int:team_id>/code/", include("apps.code.urls")),
     # Agent 接入：团队自助配置模型凭据（密钥加密落库，接口只回显掩码）
     path("api/v1/teams/<int:team_id>/agents/", include("apps.agents.urls")),
-    # MCP 能力入口：外部智能体平台用运行时会话令牌调用只读工具
+    # 能力外接：团队侧能力目录、令牌签发与调用审计
+    path(
+        "api/v1/teams/<int:team_id>/mcp/",
+        include("apps.mcp.urls_team"),
+    ),
+    # MCP 能力入口：个人访问令牌 + JSON-RPC（需求单 / 评审 / 部署）
+    path("api/v1/mcp/", include("apps.mcp.urls_rpc")),
+    # 兼容旧的内嵌评审运行时：仅接受短时会话令牌，待外部评审稳定后下线
     path(
         "api/v1/mcp/",
         McpEndpointView.as_view(),

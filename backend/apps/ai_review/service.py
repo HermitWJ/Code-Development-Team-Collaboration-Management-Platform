@@ -703,3 +703,166 @@ def review_summary(change_set):
         },
         "commits": commits,
     }
+
+
+@transaction.atomic
+def record_external_round(
+    change_set,
+    *,
+    token,
+    client_name,
+    head_sha,
+    verdict,
+    summary,
+    issues,
+    fixed_ids,
+    checked_scope=None,
+    not_covered=None,
+    focus="",
+):
+    """外部 MCP 提交的一轮评审：落 AIReviewRun + 意见，并做轮次承接。
+
+    与平台内评审共用 AIReviewRun / ReviewComment，评审页无需改数据源；
+    区别只在于执行者是用户自己的 AI，run 上记录 token 与客户端名。
+    """
+    # 锁变更集，保证 round_no 不并发撞号
+    ChangeSet.objects.select_for_update().filter(pk=change_set.pk).first()
+    last_round = (
+        change_set.ai_runs.aggregate(value=Max("round_no")).get("value") or 0
+    )
+    now = timezone.now()
+    run = AIReviewRun.objects.create(
+        change_set=change_set,
+        head_sha=head_sha,
+        round_no=last_round + 1,
+        trigger=AIReviewRun.TRIGGER_EXTERNAL,
+        origin=AIReviewRun.ORIGIN_EXTERNAL,
+        external_client=(client_name or "")[:64],
+        mcp_token=token,
+        focus=(focus or "")[:200],
+        mode=AIReviewRun.MODE_DEEP,
+        status=AIReviewRun.STATUS_DONE,
+        verdict=verdict,
+        summary=summary or "",
+        checked_scope=checked_scope or {},
+        not_covered=not_covered or [],
+        provider="mcp",
+        model=(client_name or "")[:64],
+        progress=100,
+        progress_text="外部评审完成",
+        started_at=now,
+        finished_at=now,
+    )
+
+    previous = list(
+        change_set.comments.filter(
+            is_ai=True, parent__isnull=True, resolved=False
+        ).exclude(ai_run=run)
+    )
+    prev_by_id = {row.id: row for row in previous}
+    fixed_ids = {
+        int(item)
+        for item in (fixed_ids or [])
+        if str(item).isdigit() and int(item) in prev_by_id
+    }
+    matched = set()
+    created = 0
+    for issue in issues:
+        carried = issue.get("carried_from")
+        target = (
+            prev_by_id.get(carried)
+            if carried in prev_by_id and carried not in matched
+            else None
+        )
+        if target is None:
+            target = _match_previous(previous, matched, issue)
+        if target is not None:
+            matched.add(target.id)
+            target.issue_state = ReviewComment.STATE_PERSISTING
+            target.file_path = issue["file_path"]
+            target.line_no = issue["line_no"]
+            target.side = issue.get("side") or ReviewComment.SIDE_NEW
+            target.severity = issue["severity"]
+            target.body = issue["body"]
+            target.ai_run = run
+            target.confidence = issue.get("confidence") or "verified"
+            target.commit_sha = issue.get("commit_sha") or target.commit_sha
+            target.save(
+                update_fields=[
+                    "issue_state",
+                    "file_path",
+                    "line_no",
+                    "side",
+                    "severity",
+                    "body",
+                    "ai_run",
+                    "confidence",
+                    "commit_sha",
+                    "updated_at",
+                ]
+            )
+            continue
+        ReviewComment.objects.create(
+            change_set=change_set,
+            file_path=issue["file_path"],
+            line_no=issue["line_no"],
+            side=issue.get("side") or ReviewComment.SIDE_NEW,
+            body=issue["body"],
+            severity=issue["severity"],
+            is_ai=True,
+            issue_state=ReviewComment.STATE_NEW,
+            ai_run=run,
+            confidence=issue.get("confidence") or "verified",
+            commit_sha=issue.get("commit_sha") or "",
+        )
+        created += 1
+
+    fixed = 0
+    stale = 0
+    for row in previous:
+        if row.id in matched:
+            continue
+        if row.id in fixed_ids:
+            row.issue_state = ReviewComment.STATE_FIXED
+            fixed += 1
+        else:
+            row.issue_state = ReviewComment.STATE_STALE
+            stale += 1
+        row.save(update_fields=["issue_state", "updated_at"])
+
+    open_rows = change_set.comments.filter(
+        is_ai=True,
+        parent__isnull=True,
+        resolved=False,
+        issue_state__in=[ReviewComment.STATE_NEW, ReviewComment.STATE_PERSISTING],
+    )
+    by_severity = {"p0": 0, "p1": 0, "p2": 0}
+    for row in open_rows:
+        by_severity[row.severity] = by_severity.get(row.severity, 0) + 1
+    counts = {
+        "p0": by_severity.get("p0", 0),
+        "p1": by_severity.get("p1", 0),
+        "p2": by_severity.get("p2", 0),
+        "new": created,
+        "persisting": len(matched),
+        "fixed": fixed,
+        "stale": stale,
+    }
+    run.counts = counts
+    run.save(update_fields=["counts"])
+    if change_set.assignee_id and change_set.assignee_id != token.user_id:
+        notify(
+            change_set.assignee,
+            EVENT_AI_REVIEW_DONE,
+            title=(
+                f"{change_set.branch_name} 第 {run.round_no} 轮评审完成："
+                f"{run.get_verdict_display()}"
+            ),
+            body=(summary or "")[:200],
+            url=(
+                f"/teams/{change_set.project.team_id}/reviews/"
+                f"{change_set.id}"
+            ),
+            dedupe_key=f"mcp-review-done:{run.id}",
+        )
+    return run, counts
