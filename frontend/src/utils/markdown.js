@@ -61,7 +61,9 @@ function renderInline(raw) {
   text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match, alt, url) => {
     const src = safeUrl(url)
     if (!src) return match
-    return stash(`<img src="${src}" alt="${emphasize(alt)}" loading="lazy">`)
+    // alt 是纯文本属性：展开占位符后去掉标记标签，不能把 <strong>/<code> 写进属性
+    const altText = expandSlots(emphasize(alt), slots).replace(/<[^>]+>/g, '')
+    return stash(`<img src="${src}" alt="${altText}" loading="lazy">`)
   })
   text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
     const href = safeUrl(url)
