@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import PipelineFormModal from './components/PipelineFormModal.vue'
 import RunPipelineModal from './components/RunPipelineModal.vue'
+import { codeApi } from '../../api/code'
 import { deliveryApi } from '../../api/delivery'
 import {
   DEPLOY_ENV_LABELS,
@@ -34,6 +35,7 @@ const formOpen = ref(false)
 const editing = ref(null)
 const runOpen = ref(false)
 const busy = ref(false)
+const syncing = ref(false)
 
 const selected = computed(
   () => pipelines.value.find((row) => row.id === selectedId.value) || null
@@ -93,6 +95,25 @@ async function loadDetail() {
     toast.notify(err.message, { tone: 'error' })
   } finally {
     detailLoading.value = false
+  }
+}
+
+async function syncProjectBranches() {
+  const projectId = current.value?.project_id
+  if (!projectId) {
+    toast.notify('当前流水线没有绑定项目，无法同步分支', { tone: 'error' })
+    return
+  }
+  syncing.value = true
+  try {
+    const result = await codeApi.syncNow(teamId.value, { project_id: projectId })
+    const count = (result.synced || []).length
+    toast.notify(count ? `同步完成：更新 ${count} 条分支` : '已是最新，无需同步')
+    await load()
+  } catch (err) {
+    toast.notify(err.message, { tone: 'error' })
+  } finally {
+    syncing.value = false
   }
 }
 
@@ -193,6 +214,13 @@ watch(team.epoch, () => {
           <span class="engine-state__dot"></span>
           {{ summary.running > 0 ? `${summary.running} 个任务执行中` : '执行队列空闲' }}
         </span>
+        <button
+          class="btn btn--sm"
+          :disabled="syncing || !current?.project_id"
+          @click="syncProjectBranches"
+        >
+          {{ syncing ? '同步中…' : '同步最新' }}
+        </button>
         <button class="btn btn--sm" :disabled="loading" @click="load()">刷新</button>
         <button v-if="team.canManage" class="btn btn--primary btn--sm" @click="openCreate">
           ＋ 新建流水线
