@@ -755,7 +755,7 @@ class ReviewToolTests(McpBaseTest):
             creator=self.member,
         )
 
-    def test_create_change_set_advances_story_to_pending_accept(self):
+    def test_create_change_set_advances_story_when_explicit(self):
         story = self.make_git_change_set(with_change_set=False)
         _, raw = self.issue(
             self.member,
@@ -764,7 +764,7 @@ class ReviewToolTests(McpBaseTest):
         _, result, text = self.call(
             raw,
             "create_change_set",
-            {"story_id": story.id},
+            {"story_id": story.id, "advance_to_pending_accept": True},
             endpoint="review",
         )
         self.assertFalse(result.get("isError"), text)
@@ -780,7 +780,7 @@ class ReviewToolTests(McpBaseTest):
         self.assertEqual(story.status, "pending_accept")
         self.assertEqual(ChangeSet.objects.filter(story=story).count(), 1)
 
-    def test_create_change_set_without_story_scope_keeps_status(self):
+    def test_create_change_set_default_keeps_status(self):
         story = self.make_git_change_set(with_change_set=False)
         _, raw = self.issue(self.member, ["review:read", "review:write"])
         _, result, text = self.call(
@@ -794,7 +794,9 @@ class ReviewToolTests(McpBaseTest):
         story.refresh_from_db()
         self.assertEqual(story.status, "planning")
         self.assertTrue(payload["change_set"]["id"])
-        self.assertTrue(payload.get("warnings"))
+        self.assertTrue(
+            any("尚未进入待验收" in item for item in payload.get("warnings", []))
+        )
 
     def test_submit_round_advances_story_to_pending_accept(self):
         change_set = self.make_git_change_set()
@@ -824,6 +826,39 @@ class ReviewToolTests(McpBaseTest):
         self.assertNotIn("warnings", payload)
         change_set.story.refresh_from_db()
         self.assertEqual(change_set.story.status, "pending_accept")
+
+    def test_submit_round_with_issues_does_not_advance_story(self):
+        change_set = self.make_git_change_set()
+        _, raw = self.issue(
+            self.member,
+            ["review:read", "review:write", "story:write"],
+        )
+        _, result, text = self.call(
+            raw,
+            "submit_review_round",
+            {
+                "change_set_id": change_set.id,
+                "head_sha": change_set.head_sha,
+                "verdict": "issues_found",
+                "summary": "还有问题",
+                "comments": [
+                    {
+                        "file_path": "app.py",
+                        "line_no": 2,
+                        "severity": "p2",
+                        "body": "返回值不对",
+                    }
+                ],
+                "idempotency_key": "round-issues-no-advance",
+            },
+            endpoint="review",
+        )
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        self.assertEqual(payload["story"]["status"], "planning")
+        self.assertEqual(payload["story_transitions"], [])
+        change_set.story.refresh_from_db()
+        self.assertEqual(change_set.story.status, "planning")
 
     def test_submit_round_and_verdict(self):
         change_set = self.make_git_change_set()
