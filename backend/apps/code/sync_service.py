@@ -72,6 +72,30 @@ def sync_branch(project, branch_name, source="manual"):
     branch = git_ops.validate_branch(branch_name)
     repo = git_ops.ensure_mirror(project)
 
+    if branch == base:
+        # 主线没有「相对自己」的提交范围，只记录 head；部署预检与分支页都靠它
+        head = git_ops.rev_parse(repo, base) or ""
+        branch_row, _ = CodeBranch.objects.update_or_create(
+            project=project,
+            name=branch,
+            defaults={
+                "base_branch": base,
+                "fork_point_sha": head,
+                "head_sha": head,
+                "commit_count": 0,
+                "last_synced_at": timezone.now(),
+                "last_sync_status": CodeBranch.STATUS_OK,
+                "last_sync_message": "",
+            },
+        )
+        return {
+            "created": 0,
+            "total": 0,
+            "fork_point": head,
+            "head": head,
+            "branch": branch_row.name,
+        }
+
     fork_point = git_ops.merge_base(repo, base, branch)
     rows = git_ops.branch_commits(repo, base, branch)
 
@@ -115,8 +139,6 @@ def calibrate_project(project):
     }
     synced = []
     for name, head in heads.items():
-        if name == (project.main_branch or "main"):
-            continue
         if known.get(name) == head:
             continue
         sync_branch(project, name, source="calibrate")
@@ -138,8 +160,6 @@ def sync_project(project, source="auto"):
     }
     synced = []
     for name in sorted(heads):
-        if name == base:
-            continue
         live_fork = git_ops.merge_base(repo, base, name)
         row = stored.get(name)
         stale = (
