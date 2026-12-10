@@ -369,6 +369,7 @@ sequenceDiagram
 | 工具 | 类型 | scope | 说明与护栏 |
 | --- | --- | --- | --- |
 | `list_change_sets` | 只读 | `review:read` | 按需求单、分支、状态过滤 |
+| `create_change_set` | 写 | `review:write` | 按需求单创建/刷新变更集；默认推进到待验收（规划中→开发中→待测试→待验收），进入待验收自动建变更集；推进失败只告警不阻断 |
 | `get_change_set` | 只读 | `review:read` | head、变更文件、历史轮次与意见 id、就绪度 |
 | `get_change_set_diff` | 只读 | `review:read` | 按文件分片，单片 ≤200 行，游标翻页 |
 | `read_repo_file` | 只读 | `review:read` | head 文件片段，≤200 行/次；路径黑名单 |
@@ -382,6 +383,8 @@ sequenceDiagram
 | `resolve_review_comment` | 写 | `review:write` | 标记已解决，按现有权限 |
 | `confirm_review_comment` | 写 | `review:accept` | 确认 AI 的 P0，使其进入硬门禁；角色须为管理员 / 验收负责人 |
 | `submit_review_verdict` | 写 | `review:accept` | 直接下通过/要求修改；角色须为管理员 / 验收负责人；复用 `submit_review`、自审回避与门禁；必须带 `confirm` |
+
+变更集不再需要人去页面手动创建：评审 AI 先 `list_change_sets`，没有就调 `create_change_set(story_id)`；它会在同一个调用里补齐状态流转（沿状态机逐级推进，不绕过负责人/管理员角色校验），进入待验收时复用现有「自动建变更集」逻辑并刷新一次 head。
 
 ### 4.3 多轮评审
 
