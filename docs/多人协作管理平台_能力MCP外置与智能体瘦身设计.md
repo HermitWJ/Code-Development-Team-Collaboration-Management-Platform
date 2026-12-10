@@ -369,7 +369,7 @@ sequenceDiagram
 | 工具 | 类型 | scope | 说明与护栏 |
 | --- | --- | --- | --- |
 | `list_change_sets` | 只读 | `review:read` | 按需求单、分支、状态过滤 |
-| `create_change_set` | 写 | `review:write` | 按需求单创建/刷新变更集；默认推进到待验收（规划中→开发中→待测试→待验收），进入待验收自动建变更集；推进失败只告警不阻断 |
+| `create_change_set` | 写 | `review:write` | 按需求单创建/刷新变更集；默认不改状态，显式 `advance_to_pending_accept=true` 才推进；推进失败只告警 |
 | `get_change_set` | 只读 | `review:read` | head、变更文件、历史轮次与意见 id、就绪度 |
 | `get_change_set_diff` | 只读 | `review:read` | 按文件分片，单片 ≤200 行，游标翻页 |
 | `read_repo_file` | 只读 | `review:read` | head 文件片段，≤200 行/次；路径黑名单 |
@@ -378,13 +378,13 @@ sequenceDiagram
 | `get_review_gate` | 只读 | `review:read` | `build_readiness` 结果与缺项 |
 | `wait_review_update` | 只读 | `review:read` | 长轮询新轮次/head 变化，≤25 秒 |
 | `sync_change_set` | 写 | `review:write` | 拉取仓库最新 head 并刷新变更集 |
-| `submit_review_round` | 写 | `review:write` | 落一轮 AI 结论与意见；head 必须一致；默认同时把需求单推进到待验收（失败只告警） |
+| `submit_review_round` | 写 | `review:write` | 落一轮 AI 结论与意见；head 必须一致；仅 `clean` 轮次默认推进到待验收（失败只告警） |
 | `reply_review_comment` | 写 | `review:write` | 回复某条意见 |
 | `resolve_review_comment` | 写 | `review:write` | 标记已解决，按现有权限 |
 | `confirm_review_comment` | 写 | `review:accept` | 确认 AI 的 P0，使其进入硬门禁；角色须为管理员 / 验收负责人 |
 | `submit_review_verdict` | 写 | `review:accept` | 直接下通过/要求修改；角色须为管理员 / 验收负责人；复用 `submit_review`、自审回避与门禁；必须带 `confirm` |
 
-变更集不再需要人去页面手动创建：评审 AI 开始前调用 `create_change_set(story_id)`（已存在也会刷新 head 并同步状态），提交 `submit_review_round` 时也会默认补齐状态流转。两者都沿状态机逐级推进，不绕过负责人/管理员角色校验；进入待验收时复用现有「自动建变更集」逻辑并刷新一次 head，推进失败只返回 `warnings`，不影响评审落库。
+变更集不再需要人去页面手动创建：评审 AI 开始前调用 `create_change_set(story_id)`（已存在也会刷新 head）。它默认只建/刷新变更集，不改需求单状态；只有提交 `verdict=clean` 的评审轮次时，才沿状态机逐级推进到待验收。两者都不绕过负责人/管理员角色校验；进入待验收时复用现有「自动建变更集」逻辑并刷新一次 head，推进失败只返回 `warnings`，不影响评审落库。
 
 ### 4.3 多轮评审
 
