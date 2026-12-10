@@ -14,9 +14,9 @@ from django.test import TestCase
 
 from apps.common.exceptions import ApiError
 from apps.stories import services
-from apps.stories.models import Story
+from apps.stories.models import Project, Story
 from apps.stories.serializers import StoryUpdateSerializer
-from apps.stories.services import advance_to_pending_accept
+from apps.stories.services import advance_to_pending_accept, perform_transition
 from apps.teams.services import create_team
 
 MIGRATION = import_module(
@@ -113,6 +113,30 @@ class AdvanceStoryAtomicTests(TestCase):
         self.assertEqual(
             Story.objects.get(id=story.id).status, Story.STATUS_PLANNING
         )
+
+
+class AcceptSyncTests(TestCase):
+    @patch("apps.code.review_service.release_gate_error")
+    @patch("apps.code.sync_service.schedule_project_sync")
+    def test_accept_schedules_project_sync(self, schedule, _gate):
+        user = User.objects.create_user(username="acceptor", password="x")
+        team = create_team(user, "验收团队", "AC")
+        project = Project.objects.create(
+            team=team, name="项目", slug="proj", main_branch="main"
+        )
+        story = Story.objects.create(
+            team=team,
+            project=project,
+            story_no="AC-1",
+            no_seq=1,
+            type="feat",
+            title="验收同步",
+            creator=user,
+            status=Story.STATUS_PENDING_ACCEPT,
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            perform_transition(story, user, "owner", "accept", 1, "")
+        schedule.assert_called_once_with(project.id, source="accept")
 
 
 class DescriptionFormatUpdateTests(TestCase):

@@ -559,12 +559,15 @@ class CommitDiffView(TeamContextMixin, APIView):
 
 
 class CodeSyncNowView(TeamContextMixin, APIView):
-    """手动立即同步：指定分支就同步一条，不指定就整个项目对齐一次。"""
+    """手动立即同步：指定分支就同步一条，不指定就整个项目对齐一次。
+
+    只读拉取镜像，不改仓库，所以成员也可以触发；角色门槛只留给改配置类接口。
+    """
 
     permission_classes = [IsAuthenticated, IsTeamMember]
 
     def post(self, request, team_id):
-        team, _ = self.get_team_context(request, required_roles=MANAGER_ROLES)
+        team, _ = self.get_team_context(request)
         project = self.get_project(team, request.data.get("project_id"))
         branch = (request.data.get("branch_name") or "").strip()
         if not branch:

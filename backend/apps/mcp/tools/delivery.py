@@ -160,6 +160,16 @@ def _preflight(ctx, pipeline, branch):
         )
 
     production = _is_production(pipeline, branch)
+    head_warning = ""
+    if pipeline.project_id:
+        # 预检要按「远端当前 head」算 expected_commit，不能读平台里可能过期的缓存；
+        # 同步失败仍降级为已记录值，避免仓库暂时不可达时完全无法部署
+        try:
+            from apps.code.sync_service import sync_branch
+
+            sync_branch(pipeline.project, branch, source="preflight")
+        except Exception as exc:  # noqa: BLE001 - 降级为平台已记录值
+            head_warning = f"分支最新提交刷新失败，使用平台已记录的值：{exc}"
     expected_commit = _branch_head(pipeline, branch)
     if production:
         if "deploy:prod" not in (ctx.token.scopes or []):
@@ -183,12 +193,15 @@ def _preflight(ctx, pipeline, branch):
                     "message": "还不知道分支最新提交，请先同步代码工程",
                 }
             )
-    return {
+    data = {
         "ok": not blockers,
         "production": production,
         "expected_commit": expected_commit,
         "blockers": blockers,
-    }, production, expected_commit
+    }
+    if head_warning:
+        data["head_warning"] = head_warning
+    return data, production, expected_commit
 
 
 def list_pipelines(ctx, args):
