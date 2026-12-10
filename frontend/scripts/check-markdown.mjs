@@ -49,6 +49,12 @@ const CASES = [
     excludes: ['\u0002'],
   },
   {
+    name: '图片 alt 不写入 HTML 标签',
+    input: '![**图** 与 `code`](https://a.com/i.png)',
+    includes: ['alt="图 与 code"'],
+    excludes: ['alt="<strong>', '<code>code</code>'],
+  },
+  {
     name: '正常强调仍然生效',
     input: '这里 **加粗** 和 *斜体*',
     includes: ['<strong>加粗</strong>', '<em>斜体</em>'],
