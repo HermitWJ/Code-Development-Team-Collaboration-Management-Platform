@@ -21,7 +21,8 @@ import { restoreShatter, shatter } from '../../../utils/shatter'
 import { useTeamStore } from '../../../stores/team'
 import { useToastStore } from '../../../stores/toast'
 import CommitTitleBar from './CommitTitleBar.vue'
-import RichTextEditor from './RichTextEditor.vue'
+import DescriptionEditor from './DescriptionEditor.vue'
+import StoryDescription from './StoryDescription.vue'
 import StoryProgress from './StoryProgress.vue'
 import TransitionPanel from './TransitionPanel.vue'
 
@@ -81,6 +82,7 @@ function startEdit() {
     type: detail.value.type,
     title: detail.value.title,
     description: detail.value.description || '',
+    description_format: detail.value.description_format || 'html',
     assignee_id: detail.value.assignee?.id || '',
     priority: detail.value.priority,
     project_id: detail.value.project?.id || '',
@@ -105,6 +107,7 @@ async function saveEdit() {
       type: editForm.value.type,
       title: editForm.value.title.trim(),
       description: editForm.value.description,
+      description_format: editForm.value.description_format,
       assignee_id: editForm.value.assignee_id || null,
       priority: editForm.value.priority,
       project_id: editForm.value.project_id || null,
@@ -328,13 +331,19 @@ function openReview(row) {
                 </div>
               </div>
               <div class="meta-grid__full">
-                <div class="meta-grid__key">说明</div>
-                <!-- 服务端 bleach 已净化白名单，这里只渲染权威 HTML -->
-                <div
+                <div class="meta-grid__key">
+                  说明
+                  <span v-if="detail.description" class="u-label">
+                    {{ detail.description_format === 'markdown' ? 'Markdown' : '富文本' }}
+                  </span>
+                </div>
+                <!-- 富文本由服务端 bleach 净化；Markdown 由渲染器先转义再解析 -->
+                <StoryDescription
                   v-if="detail.description"
-                  class="meta-grid__value drawer__desc rich-content"
-                  v-html="detail.description"
-                ></div>
+                  :text="detail.description"
+                  :format="detail.description_format"
+                  class="meta-grid__value drawer__desc"
+                />
                 <div v-else class="meta-grid__value drawer__desc">—</div>
               </div>
             </div>
@@ -383,7 +392,11 @@ function openReview(row) {
               </div>
               <div class="field">
                 <div class="field__label">说明</div>
-                <RichTextEditor v-model="editForm.description" :team-id="teamId" />
+                <DescriptionEditor
+                  v-model="editForm.description"
+                  v-model:format="editForm.description_format"
+                  :team-id="teamId"
+                />
               </div>
               <div class="field">
                 <label class="field__label" for="edit-project">所属项目</label>
