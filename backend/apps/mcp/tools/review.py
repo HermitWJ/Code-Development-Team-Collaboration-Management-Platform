@@ -527,6 +527,33 @@ def _validate_issues(context, raw_issues):
     return issues
 
 
+def _advance_story_for_review(ctx, change_set, enabled=True):
+    """提交轮次时同步把需求单推进到待验收；失败只告警，不影响评审落库。"""
+    story = change_set.story
+    if not enabled or story is None:
+        return story, [], []
+    if story.status in (
+        Story.STATUS_PENDING_ACCEPT,
+        Story.STATUS_ACCEPTED,
+        Story.STATUS_RELEASED,
+        Story.STATUS_CANCELLED,
+        Story.STATUS_SUSPENDED,
+    ):
+        return story, [], []
+    try:
+        ctx.require_scope("story:write")
+        story, steps = advance_to_pending_accept(
+            story,
+            ctx.user,
+            ctx.role,
+            "MCP 提交评审轮次，自动提交待验收",
+        )
+        change_set.refresh_from_db()
+        return story, steps, []
+    except ApiError as exc:
+        return story, [], [f"需求单状态未推进：{exc.message}"]
+
+
 def submit_review_round(ctx, args):
     key = str(args.get("idempotency_key") or "").strip()
     if not key:
@@ -585,6 +612,16 @@ def submit_review_round(ctx, args):
     if not isinstance(not_covered, list):
         raise ApiError(400, "INVALID_PARAM", "not_covered 必须是数组")
 
+    advance_story = args.get("advance_story", True)
+    if isinstance(advance_story, str):
+        advance_story = advance_story.strip().lower() not in (
+            "false",
+            "0",
+            "no",
+            "off",
+        )
+    advance_story = bool(advance_story)
+
     payload = {
         "change_set_id": change_set.id,
         "head_sha": head_sha,
@@ -595,9 +632,13 @@ def submit_review_round(ctx, args):
         "fixed_previous": fixed,
         "checked_scope": checked,
         "not_covered": not_covered,
+        "advance_story": advance_story,
     }
 
     def _run():
+        story, steps, warnings = _advance_story_for_review(
+            ctx, change_set, payload["advance_story"]
+        )
         run, counts = record_external_round(
             change_set,
             token=ctx.token,
@@ -612,7 +653,7 @@ def submit_review_round(ctx, args):
             focus=payload["focus"],
         )
         change_set.refresh_from_db()
-        return {
+        result = {
             "round": _round_brief(run),
             "counts": counts,
             "gate": build_readiness(change_set),
@@ -621,6 +662,18 @@ def submit_review_round(ctx, args):
                 "由管理员/验收负责人下评审结论",
             ],
         }
+        if story is not None:
+            result["story"] = {
+                "id": story.id,
+                "story_no": story.story_no,
+                "status": story.status,
+                "status_label": story.get_status_display(),
+                "version": story.version,
+            }
+            result["story_transitions"] = steps
+        if warnings:
+            result["warnings"] = warnings
+        return result
 
     return ctx.idempotent("submit_review_round", key, payload, _run)
 
@@ -827,8 +880,8 @@ TOOLS = [
         "name": "create_change_set",
         "title": "创建变更集",
         "description": (
-            "按需求单创建或刷新变更集。默认先把需求单沿合法路径推进到待验收"
-            "（规划中→开发中→待测试→待验收），进入待验收会自动建变更集；"
+            "按需求单创建或刷新变更集。即使变更集已存在也可以调用：会刷新 head，"
+            "并默认把需求单沿合法路径推进到待验收（规划中→开发中→待测试→待验收）。"
             "状态推进失败会返回 warnings，但不阻断评审。"
         ),
         "scope": "review:write",
@@ -986,6 +1039,7 @@ TOOLS = [
         "description": (
             "提交一轮结论与行级意见。必须带 head_sha 与 idempotency_key；"
             "文件必须在本次变更内。verdict=clean 不能带意见。"
+            "默认同时把需求单推进到待验收，失败只返回 warnings。"
         ),
         "scope": "review:write",
         "read_only": False,
@@ -1018,6 +1072,10 @@ TOOLS = [
                 "fixed_previous": {"type": "array", "items": {"type": "integer"}},
                 "checked_scope": {"type": "object"},
                 "not_covered": {"type": "array", "items": {"type": "string"}},
+                "advance_story": {
+                    "type": "boolean",
+                    "description": "默认 true：提交轮次时把需求单推进到待验收；false 只评审不改状态",
+                },
                 "idempotency_key": {"type": "string"},
             },
             "required": [

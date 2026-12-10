@@ -796,6 +796,35 @@ class ReviewToolTests(McpBaseTest):
         self.assertTrue(payload["change_set"]["id"])
         self.assertTrue(payload.get("warnings"))
 
+    def test_submit_round_advances_story_to_pending_accept(self):
+        change_set = self.make_git_change_set()
+        _, raw = self.issue(
+            self.member,
+            ["review:read", "review:write", "story:write"],
+        )
+        _, result, text = self.call(
+            raw,
+            "submit_review_round",
+            {
+                "change_set_id": change_set.id,
+                "head_sha": change_set.head_sha,
+                "verdict": "clean",
+                "summary": "没有发现问题",
+                "idempotency_key": "round-advance",
+            },
+            endpoint="review",
+        )
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        self.assertEqual(payload["story"]["status"], "pending_accept")
+        self.assertEqual(
+            [row["action"] for row in payload["story_transitions"]],
+            ["start", "submit_test", "submit_accept"],
+        )
+        self.assertNotIn("warnings", payload)
+        change_set.story.refresh_from_db()
+        self.assertEqual(change_set.story.status, "pending_accept")
+
     def test_submit_round_and_verdict(self):
         change_set = self.make_git_change_set()
         _, raw = self.issue(self.member, ["review:read", "review:write"])
