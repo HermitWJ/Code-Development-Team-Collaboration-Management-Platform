@@ -100,6 +100,7 @@ INSTALLED_APPS = [
     "apps.delivery",
     "apps.ai_review",
     "apps.agents",
+    "apps.mcp",
     "apps.notifications",
 ]
 

@@ -68,6 +68,8 @@ backend/
   apps/code/              CodeBranch / SyncTask / ChangeSet / CodeReview / ReviewComment
                           git 只读操作、迁出点、webhook、评审服务与门禁
   apps/delivery/          DeployServer / Pipeline / Deployment + 多云 SSH 执行器
+  apps/mcp/              MCP 能力外接：令牌 / JSON-RPC / 工具注册表 / 调用审计
+                         tools/story.py 需求单工具；review、delivery 后续接入
 frontend/
   package.json  vite.config.js  index.html  .env.example
   src/config/menuConfig.js      平台导航唯一数据源（按能力域分组）
@@ -82,6 +84,8 @@ frontend/
   src/views/code/               项目管理 / 分支查看 / 代码提交 / commit 详情
                                 / ReviewList / ReviewDetail
   src/views/code/components/    ReviewCommentCard.vue（行内评论卡片）
+  src/views/agents/             AssistantHome.vue（平台助手）
+                                / McpAccess.vue（能力外接：令牌与审计）
   src/views/delivery/           EnvironmentList / PipelineList / DeploymentList
   src/views/delivery/components ServerFormModal / ServerReportModal / RunPipelineModal
                                 / PipelineFormModal / DeployLog
@@ -102,6 +106,7 @@ deploy/                         服务器侧：初始化/部署引擎、Skill、
 - `docs/多人协作管理平台_实时通知渠道_方案评估.md`
 - `docs/多人协作管理平台_AI代码评审AICR_范围与上下文设计.md`
 - `docs/多人协作管理平台_交付部署域_流水线与部署记录设计.md`
+- `docs/多人协作管理平台_能力MCP外置与智能体瘦身设计.md`
 - `docs/多人协作管理平台_单服务器自举与部署实验指南.md`
 
 视觉调研稿 `前端视觉设计调研与设计准则.md` 属于本地个人设计材料，按 `.git/info/exclude` 不入库。
@@ -374,6 +379,29 @@ flowchart LR
 Ubuntu/Debian、RHEL 系、Alpine、Amazon Linux 与 systemd/openrc/supervisor，
 负责快照、拉取、安装、构建、迁移前备份、重启与健康检查，失败按快照还原。
 安装与排错见 `deploy/README.md` 和 `deploy/skill/collab-deploy/SKILL.md`。
+
+## 能力外接（MCP）
+
+平台不再跑通用智能体循环：需求单、代码评审、流水线部署以 MCP 端点外置，
+团队成员在「智能能力 / 能力外接」按角色勾选能力、生成个人访问令牌，
+填进 CodeBuddy / Claude / Cursor 等客户端即可调用。导航里只保留两个入口：
+「平台助手」（只读介绍）与「能力外接」。
+
+| 端点 | 状态 | 说明 |
+| --- | --- | --- |
+| `POST /api/v1/mcp/story/` | 可用 | 需求单查询、建单、改单、指派、流转、验收门禁 |
+| `POST /api/v1/mcp/review/` | 可用 | 变更集、diff、多轮评审、评审结论 |
+| `POST /api/v1/mcp/delivery/` | 可用 | 流水线预检、运行、状态、日志、回退 |
+
+- 令牌格式 `mcp_<前缀>_<随机串>`，只在生成时显示一次；库里只存前缀与 SHA-256。
+- 团队只从令牌取，角色每次调用实时查 `TeamMember`；`review:accept`、`story:accept`、
+  `deploy:prod` 只对管理员 / 验收负责人可见、可执行。
+- 最终动作要求 `confirm` 精确回显目标（单号 + version / 变更集 + head / 流水线 + commit）。
+- 生产部署要求 `deploy:prod` + 管理员/验收负责人，并在预检后回显分支最新 commit；
+  页面「强制人工批准」开关尚未启用，当前以身份 + 精确回显 + 预检快照控制。
+- 每次工具调用写 `mcp_invocation`，页面可看最近调用、拒绝与错误码。
+
+设计见 `docs/多人协作管理平台_能力MCP外置与智能体瘦身设计.md`。
 
 ## 本地生成物与仓库
 

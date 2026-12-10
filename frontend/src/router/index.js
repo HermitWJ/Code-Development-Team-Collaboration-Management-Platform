@@ -4,10 +4,8 @@ import { getToken } from '../api/http'
 import AppShell from '../layouts/AppShell.vue'
 import Login from '../views/Login.vue'
 import Register from '../views/Register.vue'
-import AgentCenter from '../views/AgentCenter.vue'
-import AgentEdit from '../views/AgentEdit.vue'
-import CapabilityModules from '../views/agents/CapabilityModules.vue'
-import PromptTemplates from '../views/agents/PromptTemplates.vue'
+import AssistantHome from '../views/agents/AssistantHome.vue'
+import McpAccess from '../views/agents/McpAccess.vue'
 import Dashboard from '../views/Dashboard.vue'
 import PlatformTeams from '../views/PlatformTeams.vue'
 import TeamSettings from '../views/TeamSettings.vue'
@@ -94,31 +92,42 @@ const routes = [
         name: 'code-reviews',
         component: ReviewList,
       },
+      // 智能能力只保留两个入口：平台助手 + 能力外接
+      {
+        path: 'teams/:teamId/agents/assistant',
+        name: 'platform-assistant',
+        component: AssistantHome,
+      },
+      {
+        path: 'teams/:teamId/agents/mcp',
+        name: 'mcp-access',
+        component: McpAccess,
+      },
+      // 旧多智能体页面统一回到平台助手，避免继续维护第二套配置面
       {
         path: 'teams/:teamId/agents',
         name: 'agents',
-        component: AgentCenter,
+        redirect: (to) => `/teams/${to.params.teamId}/agents/assistant`,
       },
       {
         path: 'teams/:teamId/agents/new',
         name: 'agent-new',
-        component: AgentEdit,
+        redirect: (to) => `/teams/${to.params.teamId}/agents/assistant`,
       },
-      // 智能能力配置资产：提示词模板与能力模块（静态路径须在 :agentId 之前）
       {
         path: 'teams/:teamId/agents/prompt-templates',
         name: 'prompt-templates',
-        component: PromptTemplates,
+        redirect: (to) => `/teams/${to.params.teamId}/agents/assistant`,
       },
       {
         path: 'teams/:teamId/agents/modules',
         name: 'capability-modules',
-        component: CapabilityModules,
+        redirect: (to) => `/teams/${to.params.teamId}/agents/assistant`,
       },
       {
         path: 'teams/:teamId/agents/:agentId',
         name: 'agent-edit',
-        component: AgentEdit,
+        redirect: (to) => `/teams/${to.params.teamId}/agents/assistant`,
       },
       {
         path: 'teams/:teamId/reviews/:changeSetId',
@@ -148,6 +157,12 @@ const routes = [
 const router = createRouter({
   history: createWebHistory(),
   routes,
+  // 顶栏是 sticky：切页/刷新必须回到顶部，否则上一页的滚动位置会把
+  // 页面 48px 顶距卷到视口外，看起来像内容「顶格」。
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) return savedPosition
+    return { top: 0, left: 0 }
+  },
 })
 
 router.beforeEach((to) => {

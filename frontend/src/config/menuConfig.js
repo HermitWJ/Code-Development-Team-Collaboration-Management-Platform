@@ -14,9 +14,8 @@ export default [
   { key: 'commit', title: '代码提交', path: 'code/commits', group: '代码工程', enabled: true },
   { key: 'review', title: '代码评审', path: 'reviews', group: '代码工程', enabled: true },
 
-  { key: 'agents', title: '智能体平台', path: 'agents', group: '智能能力', enabled: true },
-  { key: 'prompt-templates', title: '提示词模板', path: 'agents/prompt-templates', group: '智能能力', enabled: true },
-  { key: 'capability-modules', title: '能力模块', path: 'agents/modules', group: '智能能力', enabled: true },
+  { key: 'assistant', title: '平台助手', path: 'agents/assistant', group: '智能能力', enabled: true },
+  { key: 'mcp-access', title: '能力外接', path: 'agents/mcp', group: '智能能力', enabled: true },
 
   { key: 'pipeline', title: '流水线', path: 'pipelines', group: '交付部署', enabled: true },
   { key: 'deploy', title: '部署记录', path: 'deployments', group: '交付部署', enabled: true },
