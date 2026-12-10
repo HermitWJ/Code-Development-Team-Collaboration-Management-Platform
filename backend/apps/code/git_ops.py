@@ -1,8 +1,9 @@
-"""Git 只读操作封装。
+"""Git 操作封装。
 
 三条硬约束：
 1. 永远用列表参数调用 subprocess，不经过 shell，仓库地址里的字符不会被展开；
-2. 只跑白名单里的只读命令，不写回远程仓库；
+2. 默认只跑白名单里的只读命令；唯一例外是 create_remote_branch 的
+   `git push <url> <sha>:refs/heads/<branch>`，只在用户明确要求新建开发分支时调用；
 3. 每次调用都有超时，坏仓库不会把 worker 线程拖死。
 """
 
@@ -270,11 +271,13 @@ def ensure_mirror(project):
     return path
 
 
-def remote_branches(url):
+def remote_branches(url, timeout=GIT_TIMEOUT, attempts=GIT_RETRY_ATTEMPTS):
     """列出远端分支：创建项目时用来验证仓库地址是否可用。"""
     url = safe_remote_url(url)
     git = git_binary()
-    result = _run_net([git, "ls-remote", "--heads", url], timeout=GIT_TIMEOUT)
+    result = _run_net(
+        [git, "ls-remote", "--heads", url], timeout=timeout, attempts=attempts
+    )
     if result.returncode != 0:
         raise ApiError(400, "REPO_UNREACHABLE", "仓库不可达，请检查地址与只读凭证")
     rows = []
@@ -286,6 +289,62 @@ def remote_branches(url):
         if ref.startswith("refs/heads/"):
             rows.append({"name": ref[len("refs/heads/"):], "sha": sha})
     return rows
+
+
+def create_remote_branch(project, branch, base=""):
+    """从基线在远端建一条开发分支。
+
+    平台平时只拿只读 Deploy Key；只有仓库地址本身带写权限（如 HTTPS 令牌）
+    时这一步才会成功，失败时把 git 的原因原样抛给调用方，让用户手动创建。
+    """
+    branch = validate_branch(branch)
+    base = validate_branch(base or project.main_branch or "main")
+    repo = ensure_mirror(project)
+    base_sha = rev_parse(repo, base)
+    if not base_sha:
+        raise ApiError(
+            400, "BASE_BRANCH_NOT_FOUND", f"镜像里找不到基线分支 {base}，请先同步仓库"
+        )
+    existing = rev_parse(repo, branch)
+    if existing:
+        return {
+            "name": branch,
+            "base_branch": base,
+            "head_sha": existing,
+            "created": False,
+        }
+    url = safe_remote_url(clone_url_of(project))
+    result = _run_net(
+        [
+            git_binary(), "-C", str(repo), "push", url,
+            f"{base_sha}:refs/heads/{branch}",
+        ],
+        timeout=GIT_TIMEOUT,
+        attempts=1,
+    )
+    if result.returncode != 0:
+        manual = f"git checkout -b {branch} {base} && git push -u origin {branch}"
+        raise ApiError(
+            400,
+            "BRANCH_CREATE_FAILED",
+            "远端建分支失败，仓库凭据可能没有写权限，请手动创建",
+            {
+                "branch": branch,
+                "base_branch": base,
+                "manual_command": manual,
+                "stderr": (result.stderr or "").strip()[:300],
+            },
+        )
+    # 镜像里的 ref 立即补齐，下次 fetch 前页面也能看到这条分支
+    _run(
+        [git_binary(), "-C", str(repo), "update-ref", f"refs/heads/{branch}", base_sha]
+    )
+    return {
+        "name": branch,
+        "base_branch": base,
+        "head_sha": base_sha,
+        "created": True,
+    }
 
 
 def merge_base(repo, base, branch):

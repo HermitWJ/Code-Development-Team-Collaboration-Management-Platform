@@ -14,6 +14,7 @@ from apps.teams.serializers import user_brief, validate_repo_url
 PRIORITY_VALUES = [value for value, _ in Story.PRIORITY_CHOICES]
 STORY_TYPE_LABELS = dict(STORY_TYPES)
 STATUS_LABELS = dict(Story.STATUS_CHOICES)
+DESCRIPTION_FORMATS = ["html", "markdown"]
 PROJECT_SLUG_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$")
 
 # 富文本白名单：脚本标签、on* 事件属性、javascript: 链接一律由 bleach 剔除
@@ -66,6 +67,22 @@ def sanitize_rich_text(value):
         protocols=RICH_PROTOCOLS,
         strip=True,
     )
+
+
+def sanitize_markdown(value):
+    """Markdown 说明保留原文：渲染端先转义再解析，服务端不能把它当 HTML 净化。
+
+    bleach 会把 `>`、`<` 等 Markdown 语法符号改写成实体，导致落库后无法还原；
+    这里只统一换行并移除控制字符，危险内容由渲染端「先转义、再解析」兜住。
+    """
+    text = (value or "").replace("\r\n", "\n").replace("\r", "\n")
+    return "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)
+
+
+def sanitize_description(value, description_format):
+    if description_format == "markdown":
+        return sanitize_markdown(value)
+    return sanitize_rich_text(value)
 
 
 def _validate_clone_url(value):
@@ -295,6 +312,9 @@ class StoryCreateSerializer(
     description = serializers.CharField(
         required=False, allow_blank=True, default="", trim_whitespace=False
     )
+    description_format = serializers.ChoiceField(
+        choices=DESCRIPTION_FORMATS, required=False, default="html"
+    )
     # 验收标准：[{text}] 或 ["..."]，落库前统一成 [{text}]
     acceptance_criteria = serializers.JSONField(required=False, default=list)
     assignee_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
@@ -311,8 +331,11 @@ class StoryCreateSerializer(
             raise serializers.ValidationError("标题不能为空")
         return value
 
-    def validate_description(self, value):
-        return sanitize_rich_text(value)
+    def validate(self, attrs):
+        fmt = attrs.get("description_format") or "html"
+        if "description" in attrs:
+            attrs["description"] = sanitize_description(attrs["description"], fmt)
+        return attrs
 
     def validate_acceptance_criteria(self, value):
         return sanitize_acceptance(value)
@@ -327,6 +350,9 @@ class StoryUpdateSerializer(
     description = serializers.CharField(
         required=False, allow_blank=True, trim_whitespace=False
     )
+    description_format = serializers.ChoiceField(
+        choices=DESCRIPTION_FORMATS, required=False
+    )
     acceptance_criteria = serializers.JSONField(required=False)
     assignee_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     priority = serializers.ChoiceField(choices=PRIORITY_VALUES, required=False)
@@ -337,8 +363,21 @@ class StoryUpdateSerializer(
         max_length=128, required=False, allow_blank=True
     )
 
-    def validate_description(self, value):
-        return sanitize_rich_text(value)
+    def validate(self, attrs):
+        current = self.context.get("story")
+        fmt = (
+            attrs.get("description_format")
+            or (getattr(current, "description_format", "") if current else "")
+            or "html"
+        )
+        # 改了格式但没传正文时，旧正文按新格式重新净化，避免把 HTML 当 Markdown 展示
+        if "description" in attrs:
+            attrs["description"] = sanitize_description(attrs["description"], fmt)
+        elif "description_format" in attrs and current is not None:
+            attrs["description"] = sanitize_description(
+                current.description, fmt
+            )
+        return attrs
 
     def validate_acceptance_criteria(self, value):
         return sanitize_acceptance(value)
@@ -372,6 +411,7 @@ class StorySerializer(serializers.ModelSerializer):
             "type_label",
             "title",
             "description",
+            "description_format",
             "acceptance_criteria",
             "status",
             "status_label",

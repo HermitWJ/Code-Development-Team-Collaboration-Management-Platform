@@ -9,6 +9,8 @@ import base64
 from django.db.models import Q
 from django.utils.dateparse import parse_datetime
 
+from apps.code import git_ops
+from apps.code.models import CodeBranch
 from apps.common.exceptions import ApiError
 from apps.common.permissions import MANAGER_ROLES, OWNER_ROLES, REVIEWER_ROLES
 from apps.stories.models import BranchCommit, Project, Story, StoryTransition
@@ -28,6 +30,8 @@ from apps.stories.state_machine import available_actions
 from apps.teams.serializers import user_brief
 
 STORY_STATUSES = {value for value, _ in Story.STATUS_CHOICES}
+# 建单时的分支决策：existing=沿用现有分支，new=刚创建的新分支，none=不绑定
+BRANCH_DECISIONS = {"existing", "new", "none"}
 
 
 def _project_brief(project):
@@ -72,6 +76,131 @@ def _get_story(ctx, story_id):
     if story is None:
         raise ApiError(404, "STORY_NOT_FOUND", "需求单不存在")
     return story
+
+
+def _get_project(ctx, value):
+    try:
+        project_id = int(value)
+    except (TypeError, ValueError):
+        raise ApiError(
+            400, "PROJECT_REQUIRED", "请先确定项目 project_id（可调用 list_projects）"
+        )
+    project = Project.objects.filter(id=project_id, team_id=ctx.team.id).first()
+    if project is None:
+        raise ApiError(404, "PROJECT_NOT_FOUND", "项目不存在")
+    return project
+
+
+def _bound_story_map(project):
+    rows = (
+        Story.objects.filter(
+            team_id=project.team_id, project=project, is_deleted=False
+        )
+        .exclude(branch_name="")
+        .values_list("branch_name", "story_no")
+    )
+    result = {}
+    for branch, story_no in rows:
+        result.setdefault(branch, []).append(story_no)
+    return result
+
+
+def _project_branches(project, timeout=25):
+    """项目分支清单：远端为准，仓库不可达时退回平台已记录的分支。
+
+    返回 (rows, main_branch, warning)。远端不可达只给 warning，不阻断
+    建单——分支校验会因此降级为「不校验」，而不是误拒。
+    """
+    main = project.main_branch or "main"
+    rows = []
+    seen = set()
+    warning = ""
+
+    def push(name, sha="", source=""):
+        if not name or name in seen:
+            return
+        seen.add(name)
+        rows.append({"name": name, "sha": sha or "", "source": source})
+
+    if project.clone_url or project.repo_url:
+        try:
+            remote = git_ops.remote_branches(
+                git_ops.clone_url_of(project), timeout=timeout, attempts=1
+            )
+            for item in remote:
+                push(item["name"], item.get("sha"), "remote")
+        except ApiError as exc:
+            warning = exc.message
+    for item in CodeBranch.objects.filter(project=project).order_by("name"):
+        push(item.name, item.head_sha, "platform")
+    push(main, "", "project")
+
+    bound = _bound_story_map(project)
+    for item in rows:
+        item["stories"] = bound.get(item["name"], [])
+    rows.sort(key=lambda row: (row["name"] != main, row["name"]))
+    return rows, main, warning
+
+
+def _resolve_branch_decision(ctx, payload):
+    """建单前强制显式确认开发分支。
+
+    服务端无法替 AI 向用户提问，但可以拒绝「没说用哪条分支」的建单请求：
+    模型第一次调用会被挡回，再按错误提示列分支、问用户、重新调用。
+    """
+    project_id = payload.get("project_id")
+    if project_id in (None, ""):
+        payload.pop("branch_decision", None)
+        if str(payload.get("branch_name") or "").strip():
+            raise ApiError(
+                400,
+                "PROJECT_REQUIRED",
+                "绑定开发分支前请先指定 project_id，并确认分支属于该项目",
+            )
+        return None
+    project = _get_project(ctx, project_id)
+    decision = str(payload.pop("branch_decision", "") or "").strip().lower()
+    branch = str(payload.get("branch_name") or "").strip()
+
+    if decision not in BRANCH_DECISIONS:
+        raise ApiError(
+            400,
+            "BRANCH_DECISION_REQUIRED",
+            "创建需求单前必须先向用户确认开发分支：调用 list_project_branches "
+            "展示现有分支，用户要新分支时先调用 create_story_branch，确认后带 "
+            "branch_decision 重新调用 create_story。",
+            {
+                "project": _project_brief(project),
+                "branch_decision": ["existing", "new", "none"],
+            },
+        )
+    if decision == "none":
+        payload["branch_name"] = ""
+        return project
+    if not branch:
+        raise ApiError(
+            400, "BRANCH_NAME_REQUIRED", "已选择开发分支，但 branch_name 为空"
+        )
+
+    names = None
+    rows, _main, warning = _project_branches(project)
+    if not warning:
+        names = {row["name"] for row in rows}
+    if names is not None and branch not in names:
+        if decision == "new":
+            raise ApiError(
+                400,
+                "BRANCH_NOT_CREATED",
+                f"分支 {branch} 还不存在，请先调用 create_story_branch 创建",
+                {"branch": branch, "next_tool": "create_story_branch"},
+            )
+        raise ApiError(
+            400,
+            "BRANCH_NOT_FOUND",
+            f"项目里没有分支 {branch}，请让用户重新选择",
+            {"branch": branch, "branches": sorted(names)},
+        )
+    return project
 
 
 def _serializer_errors(serializer):
@@ -160,6 +289,37 @@ def list_projects(ctx, args):
         "results": [_project_brief(row) for row in rows],
         "total": len(rows),
     }
+
+
+def list_project_branches(ctx, args):
+    """列出项目现有分支，供建单前让用户选择开发分支。"""
+    value = args.get("project_id")
+    if value in (None, ""):
+        projects = list(
+            Project.objects.filter(team=ctx.team).order_by("id")[:10]
+        )
+        if not projects:
+            raise ApiError(404, "PROJECT_NOT_FOUND", "团队还没有项目")
+        if len(projects) > 1:
+            raise ApiError(
+                400,
+                "PROJECT_REQUIRED",
+                "请指定 project_id",
+                {"projects": [_project_brief(row) for row in projects]},
+            )
+        project = projects[0]
+    else:
+        project = _get_project(ctx, value)
+
+    rows, main, warning = _project_branches(project)
+    payload = {
+        "project": _project_brief(project),
+        "main_branch": main,
+        "branches": rows,
+    }
+    if warning:
+        payload["warning"] = warning
+    return payload
 
 
 def list_stories(ctx, args):
@@ -284,8 +444,12 @@ def create_story_tool(ctx, args):
     payload = dict(args)
     payload.pop("idempotency_key", None)
     payload.setdefault("type", "feat")
+    # 外部 AI 默认按 Markdown 书写说明；页面富文本需显式传 description_format=html
+    payload.setdefault("description_format", "markdown")
 
     def _run():
+        # 有项目就必须带 branch_decision；没确认分支的建单会被挡回，让模型先问用户
+        _resolve_branch_decision(ctx, payload)
         serializer = StoryCreateSerializer(
             data=payload, context={"team_id": ctx.team.id}
         )
@@ -299,14 +463,55 @@ def create_story_tool(ctx, args):
     return ctx.idempotent("create_story", key, payload, _run)
 
 
+def create_story_branch(ctx, args):
+    """按用户的明确选择创建开发分支：先建分支，再带着分支名建单。"""
+    ctx.require_role(MANAGER_ROLES)
+    project = _get_project(ctx, args.get("project_id"))
+    branch = str(args.get("branch_name") or "").strip()
+    if not branch:
+        raise ApiError(400, "INVALID_PARAM", "branch_name 不能为空")
+    base = str(args.get("base_branch") or "").strip()
+    result = git_ops.create_remote_branch(project, branch, base)
+    CodeBranch.objects.get_or_create(
+        project=project,
+        name=result["name"],
+        defaults={
+            "base_branch": result["base_branch"],
+            "fork_point_sha": result["head_sha"],
+            "head_sha": result["head_sha"],
+        },
+    )
+    return {
+        "project": _project_brief(project),
+        "branch": result,
+        "checkout_command": (
+            f"git fetch origin && git checkout {result['name']}"
+            if not result["created"]
+            else f"git fetch origin && git checkout -b {result['name']} "
+            f"origin/{result['name']}"
+        ),
+        "next": {
+            "tool": "create_story",
+            "arguments": {
+                "project_id": project.id,
+                "branch_name": result["name"],
+                "branch_decision": "new",
+            },
+        },
+    }
+
+
 def update_story_tool(ctx, args):
     story = _get_story(ctx, args.get("story_id"))
     if not _can_edit(story, ctx):
         raise ApiError(403, "ROLE_NOT_ALLOWED", "只能编辑自己创建或负责的需求单")
     payload = dict(args)
     payload.pop("story_id", None)
+    # AI 改说明默认按 Markdown 处理，避免把 Markdown 原文塞进富文本格式
+    if payload.get("description") and "description_format" not in payload:
+        payload["description_format"] = "markdown"
     serializer = StoryUpdateSerializer(
-        data=payload, context={"team_id": ctx.team.id}
+        data=payload, context={"team_id": ctx.team.id, "story": story}
     )
     if not serializer.is_valid():
         _serializer_errors(serializer)
@@ -408,6 +613,26 @@ TOOLS = [
         "handler": list_projects,
     },
     {
+        "name": "list_project_branches",
+        "title": "列出项目分支",
+        "description": (
+            "列出项目现有分支（远端 + 平台已记录），含主线与已绑定的需求单。"
+            "建单前必须调用本工具，把分支清单交给用户确认开发分支。"
+        ),
+        "scope": "story:read",
+        "read_only": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "project_id": {
+                    "type": "integer",
+                    "description": "项目 ID；团队只有一个项目时可省略",
+                }
+            },
+        },
+        "handler": list_project_branches,
+    },
+    {
         "name": "list_stories",
         "title": "查询需求单",
         "description": (
@@ -487,6 +712,7 @@ TOOLS = [
         "description": (
             "创建需求单并取号。必须带 idempotency_key，重复提交返回首次结果。"
             "acceptance_criteria 传 [{text}] 或字符串数组。"
+            "带 project_id 时必须先向用户确认开发分支，并传 branch_decision。"
         ),
         "scope": "story:write",
         "read_only": False,
@@ -495,7 +721,15 @@ TOOLS = [
             "properties": {
                 "title": {"type": "string", "description": "标题，必填"},
                 "type": {"type": "string", "description": "默认 feat"},
-                "description": {"type": "string"},
+                "description": {
+                    "type": "string",
+                    "description": "说明正文，默认按 Markdown 解析",
+                },
+                "description_format": {
+                    "type": "string",
+                    "enum": ["markdown", "html"],
+                    "description": "默认 markdown；仅在传入 HTML 片段时指定 html",
+                },
                 "acceptance_criteria": {"type": "array", "items": {}},
                 "priority": {
                     "type": "string",
@@ -503,7 +737,19 @@ TOOLS = [
                 },
                 "project_id": {"type": "integer"},
                 "assignee_id": {"type": "integer"},
-                "branch_name": {"type": "string"},
+                "branch_name": {
+                    "type": "string",
+                    "description": "用户确认的开发分支名；branch_decision=none 时留空",
+                },
+                "branch_decision": {
+                    "type": "string",
+                    "enum": ["existing", "new", "none"],
+                    "description": (
+                        "有 project_id 时必填：existing=沿用已有分支，"
+                        "new=刚通过 create_story_branch 创建的分支，none=不绑定分支。"
+                        "未向用户确认分支前不要调用本工具。"
+                    ),
+                },
                 "idempotency_key": {
                     "type": "string",
                     "description": "客户端生成的唯一键，建议 UUID",
@@ -512,6 +758,33 @@ TOOLS = [
             "required": ["title", "idempotency_key"],
         },
         "handler": create_story_tool,
+    },
+    {
+        "name": "create_story_branch",
+        "title": "创建开发分支",
+        "description": (
+            "用户明确要新分支时调用：从基线创建远端分支并登记到平台，"
+            "返回后把 branch_decision=new 与 branch_name 传给 create_story。"
+            "仅团队管理员可用；仓库凭据只读时会返回手动创建命令。"
+        ),
+        "scope": "story:write",
+        "read_only": False,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "integer", "description": "项目 ID"},
+                "branch_name": {
+                    "type": "string",
+                    "description": "要创建的分支名，如 feature/COL-1024",
+                },
+                "base_branch": {
+                    "type": "string",
+                    "description": "基线分支，默认项目 main",
+                },
+            },
+            "required": ["project_id", "branch_name"],
+        },
+        "handler": create_story_branch,
     },
     {
         "name": "update_story",
@@ -530,6 +803,11 @@ TOOLS = [
                 "title": {"type": "string"},
                 "type": {"type": "string"},
                 "description": {"type": "string"},
+                "description_format": {
+                    "type": "string",
+                    "enum": ["markdown", "html"],
+                    "description": "不传则沿用需求单当前格式",
+                },
                 "acceptance_criteria": {"type": "array", "items": {}},
                 "priority": {"type": "string"},
                 "project_id": {"type": "integer"},
