@@ -152,12 +152,14 @@ def perform_transition(story, user, role, action, version, remark):
     return story, from_status, to_status
 
 
+@transaction.atomic
 def advance_to_pending_accept(story, user, role, remark=""):
     """把需求单沿合法路径推进到待验收，返回 (story, 流转步骤)。
 
     状态机没有「一键到待验收」：规划中要先开始开发、提交测试，最后提交验收。
     每一步都复用 perform_transition，角色/负责人/版本/通知/门禁与页面完全一致；
-    最后一步进入待验收时会自动建变更集。
+    最后一步进入待验收时会自动建变更集。整段包在一个事务里：任何一步失败都
+    回滚到起始状态，不会留下「待测试」这类半截中间态。
     """
     if story.status == Story.STATUS_PENDING_ACCEPT:
         return story, []

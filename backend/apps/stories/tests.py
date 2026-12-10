@@ -6,18 +6,21 @@
 
 from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
 from apps.common.exceptions import ApiError
+from apps.stories import services
 from apps.stories.models import Story
 from apps.stories.serializers import StoryUpdateSerializer
+from apps.stories.services import advance_to_pending_accept
 from apps.teams.services import create_team
 
 MIGRATION = import_module(
-    "apps.stories.migrations.0007_story_description_format"
+    "apps.stories.migrations.0008_backfill_markdown_description_format"
 )
 User = get_user_model()
 
@@ -37,7 +40,7 @@ class MarkdownBackfillHeuristicTests(TestCase):
         ]
         for text in samples:
             self.assertTrue(
-                MIGRATION._looks_like_markdown(text), f"应识别为 Markdown：{text}"
+                MIGRATION.looks_like_markdown(text), f"应识别为 Markdown：{text}"
             )
 
     def test_html_and_plain_text_stay_html(self):
@@ -48,7 +51,7 @@ class MarkdownBackfillHeuristicTests(TestCase):
         ]
         for text in samples:
             self.assertFalse(
-                MIGRATION._looks_like_markdown(text), f"不应识别为 Markdown：{text}"
+                MIGRATION.looks_like_markdown(text), f"不应识别为 Markdown：{text}"
             )
 
     def test_backfill_marks_only_markdown_rows(self):
@@ -77,6 +80,39 @@ class MarkdownBackfillHeuristicTests(TestCase):
         html_story.refresh_from_db()
         self.assertEqual(markdown_story.description_format, "markdown")
         self.assertEqual(html_story.description_format, "html")
+
+
+class AdvanceStoryAtomicTests(TestCase):
+    def test_failure_rolls_back_previous_steps(self):
+        user = User.objects.create_user(username="advance", password="x")
+        team = create_team(user, "推进团队", "AD")
+        story = Story.objects.create(
+            team=team,
+            story_no="AD-1",
+            no_seq=1,
+            type="feat",
+            title="推进",
+            creator=user,
+            assignee=user,
+            status=Story.STATUS_PLANNING,
+        )
+        real = services.perform_transition
+        calls = {"count": 0}
+
+        def flaky(*args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 3:
+                raise ApiError(409, "BOOM", "第三步失败")
+            return real(*args, **kwargs)
+
+        with patch("apps.stories.services.perform_transition", side_effect=flaky):
+            with self.assertRaises(ApiError):
+                advance_to_pending_accept(story, user, "owner", "测试回滚")
+        story.refresh_from_db()
+        self.assertEqual(story.status, Story.STATUS_PLANNING)
+        self.assertEqual(
+            Story.objects.get(id=story.id).status, Story.STATUS_PLANNING
+        )
 
 
 class DescriptionFormatUpdateTests(TestCase):

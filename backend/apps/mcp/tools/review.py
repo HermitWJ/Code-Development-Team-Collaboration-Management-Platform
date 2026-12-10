@@ -239,11 +239,12 @@ def list_change_sets(ctx, args):
 
 
 def create_change_set(ctx, args):
-    """按需求单创建/刷新变更集；默认先把需求单推进到待验收。
+    """按需求单创建/刷新变更集；只有显式要求时才推进需求单状态。
 
-    进入待验收会触发现有「自动建变更集」逻辑，这里再刷新一次，保证返回的
-    head 与文件统计是最新的。状态推进失败（不是负责人/管理员）不阻断评审，
-    在结果里给出 story_advance_warning，由 AI 转告用户。
+    默认只创建/刷新变更集，不改需求单状态：仅「建了变更集」不代表可以验收。
+    需要提前推进时显式传 advance_to_pending_accept=true；后续提交 clean
+    评审轮次也会自动推进。状态推进失败（不是负责人/管理员）不阻断评审，
+    在结果里给出 warnings，由 AI 转告用户。
     """
     try:
         story_id = int(args.get("story_id"))
@@ -281,7 +282,7 @@ def create_change_set(ctx, args):
     else:
         assignee_id = None
 
-    advance = args.get("advance_to_pending_accept", True)
+    advance = args.get("advance_to_pending_accept", False)
     if isinstance(advance, str):
         advance = advance.strip().lower() not in ("false", "0", "no", "off")
     steps = []
@@ -293,9 +294,11 @@ def create_change_set(ctx, args):
                 story,
                 ctx.user,
                 ctx.role,
-                "MCP 创建变更集，自动提交待验收",
+                "MCP 创建变更集，显式提交待验收",
             )
         except ApiError as exc:
+            # 事务已回滚，内存里的 story 可能停在中间态，刷新成库里的真实状态
+            story.refresh_from_db()
             advance_warning = exc.message
 
     change_set = create_or_refresh_change_set(
@@ -527,10 +530,13 @@ def _validate_issues(context, raw_issues):
     return issues
 
 
-def _advance_story_for_review(ctx, change_set, enabled=True):
-    """提交轮次时同步把需求单推进到待验收；失败只告警，不影响评审落库。"""
+def _advance_story_for_review(ctx, change_set, enabled=True, verdict=""):
+    """只有 clean 轮次才把需求单推进到待验收；失败只告警，不影响评审落库。"""
     story = change_set.story
     if not enabled or story is None:
+        return story, [], []
+    if verdict != AIReviewRun.VERDICT_CLEAN:
+        # 发现问题/无法判断的轮次与「待验收」矛盾，不能推进状态
         return story, [], []
     if story.status in (
         Story.STATUS_PENDING_ACCEPT,
@@ -546,11 +552,13 @@ def _advance_story_for_review(ctx, change_set, enabled=True):
             story,
             ctx.user,
             ctx.role,
-            "MCP 提交评审轮次，自动提交待验收",
+            "MCP 提交 clean 评审轮次，自动提交待验收",
         )
         change_set.refresh_from_db()
         return story, steps, []
     except ApiError as exc:
+        # 多步流转是原子事务，失败后库内应回到起始状态；刷新避免返回中间态
+        story.refresh_from_db()
         return story, [], [f"需求单状态未推进：{exc.message}"]
 
 
@@ -637,7 +645,7 @@ def submit_review_round(ctx, args):
 
     def _run():
         story, steps, warnings = _advance_story_for_review(
-            ctx, change_set, payload["advance_story"]
+            ctx, change_set, payload["advance_story"], verdict
         )
         run, counts = record_external_round(
             change_set,
@@ -880,9 +888,9 @@ TOOLS = [
         "name": "create_change_set",
         "title": "创建变更集",
         "description": (
-            "按需求单创建或刷新变更集。即使变更集已存在也可以调用：会刷新 head，"
-            "并默认把需求单沿合法路径推进到待验收（规划中→开发中→待测试→待验收）。"
-            "状态推进失败会返回 warnings，但不阻断评审。"
+            "按需求单创建或刷新变更集。即使变更集已存在也可以调用：会刷新 head。"
+            "默认不改需求单状态；需要提前提交验收时显式传 "
+            "advance_to_pending_accept=true。"
         ),
         "scope": "review:write",
         "read_only": False,
@@ -895,7 +903,7 @@ TOOLS = [
                 },
                 "advance_to_pending_accept": {
                     "type": "boolean",
-                    "description": "默认 true；false 时只建变更集，不改需求单状态",
+                    "description": "默认 false；true 时同时把需求单推到待验收",
                 },
                 "assignee_id": {
                     "type": "integer",
