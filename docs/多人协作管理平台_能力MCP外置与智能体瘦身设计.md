@@ -258,11 +258,13 @@ flowchart LR
 | 工具 | 类型 | scope | 说明与护栏 |
 | --- | --- | --- | --- |
 | `list_projects` | 只读 | `story:read` | 团队项目、主线分支、仓库地址（脱敏） |
+| `list_project_branches` | 只读 | `story:read` | 项目分支清单（远端 + 平台记录）与已绑定需求单；建单前必须先给用户选 |
 | `list_stories` | 只读 | `story:read` | 按状态、负责人、项目、关键词、更新时间过滤 |
 | `get_story` | 只读 | `story:read` | 详情、验收标准、可用动作、关联提交/变更集、门禁 |
 | `get_story_timeline` | 只读 | `story:read` | 状态流转流水，含操作人与备注 |
 | `get_story_gate` | 只读 | `story:read` | 验收/发布门禁缺项，复用 `release_gate_error` |
-| `create_story` | 写 | `story:write` | 取号与落库同事务；必带 `idempotency_key` |
+| `create_story_branch` | 写 | `story:write` | 从基线创建远端分支并登记；仅管理员；仓库只读时返回手动命令 |
+| `create_story` | 写 | `story:write` | 取号与落库同事务；必带 `idempotency_key`；有 `project_id` 时必带 `branch_decision` |
 | `update_story` | 写 | `story:write` | 只改白名单字段；必带 `expected_version` |
 | `assign_story` | 写 | `story:write` | 指派负责人，触发站内通知 |
 | `transition_story` | 写 | 按动作 | 复用状态机；`accept/release/accept_reject` 额外要 `story:accept` 且角色为管理员 / 验收负责人 |
@@ -280,8 +282,12 @@ sequenceDiagram
     participant S as Story 服务
     participant DB as MySQL
     U->>A: 用自然语言描述需求
+    A->>M: tools/call list_project_branches
+    M-->>A: 现有开发分支
+    A-->>U: 用哪条开发分支？也可以新建
+    U->>A: 选 feature/REQ-42
     A->>M: tools/call create_story
-    M->>M: 校验令牌 角色 幂等键
+    M->>M: 校验 令牌 角色 幂等键 分支决策
     M->>S: create_story(team, user, data)
     S->>DB: 取号 + 落库
     S-->>M: Story
@@ -294,11 +300,14 @@ sequenceDiagram
 ```json
 {
   "title": "需求单支持批量导出",
-  "description": "按筛选条件导出 CSV",
+  "description": "## 背景\n\n按筛选条件导出 CSV",
+  "description_format": "markdown",
   "type": "feat",
   "priority": "high",
   "project_id": 3,
   "assignee_id": 12,
+  "branch_decision": "existing",
+  "branch_name": "feature/REQ-42",
   "acceptance_criteria": [
     {"text": "导出字段与列表列一致"},
     {"text": "超过 1 万行异步生成"}
@@ -309,6 +318,8 @@ sequenceDiagram
 
 - `type` 缺省 `feat`；`acceptance_criteria` 服务端补齐 `id`，后续按 `id` 增删改。
 - `project_id` 必须属于令牌绑定的团队。
+- 有 `project_id` 时必须带 `branch_decision`：`existing` 沿用已有分支、`new` 用刚创建的分支、`none` 不绑定；缺字段直接 400，把模型挡回「先问用户」。
+- `description` 默认按 Markdown 落库；传 HTML 片段时显式带 `description_format="html"`。
 - 返回 `story_no`、`status`、`version`、`available_actions`；AI 不必再查一次。
 
 ### 3.3 推进进度
