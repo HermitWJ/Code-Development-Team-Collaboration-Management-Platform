@@ -13,6 +13,7 @@ except ImportError:  # pragma: no cover - 仅 Windows 走这里
     fcntl = None
     import msvcrt
 
+import logging
 import os
 import re
 import shutil
@@ -24,6 +25,31 @@ from pathlib import Path
 from django.conf import settings
 
 from apps.common.exceptions import ApiError
+
+logger = logging.getLogger(__name__)
+
+BRANCH_PROBE_TIMEOUT = 8
+URL_RE = re.compile(r"(?i)\b(?:https?|ssh|git)://[^\s'\"]+")
+SECRET_PARAM_RE = re.compile(
+    r"(?i)(token|password|passwd|secret|access_key)=([^\s&]+)"
+)
+WINDOWS_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s'\"]+")
+UNIX_PATH_RE = re.compile(r"(?<![\w.])/(?:[^\s/'\"]+/)+[^\s/'\"]+")
+
+
+def sanitize_git_text(text, paths=()):
+    """对外错误只给脱敏片段：整段 URL 与服务器绝对路径都替换成占位符。
+
+    URL 里可能带用户名/token，路径会暴露镜像目录结构，二者都不能回给调用方。
+    """
+    cleaned = URL_RE.sub("<url>", text or "")
+    cleaned = SECRET_PARAM_RE.sub(r"\1=***", cleaned)
+    for path in paths:
+        if path:
+            cleaned = cleaned.replace(str(path), "<repo>")
+    cleaned = WINDOWS_PATH_RE.sub("<path>", cleaned)
+    cleaned = UNIX_PATH_RE.sub("<path>", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()[:180]
 
 
 def _lock_file(handle):
@@ -291,29 +317,57 @@ def remote_branches(url, timeout=GIT_TIMEOUT, attempts=GIT_RETRY_ATTEMPTS):
     return rows
 
 
+def remote_branch_head(url, branch, timeout=BRANCH_PROBE_TIMEOUT):
+    """远端某条分支的 head；不存在返回空串。
+
+    建分支前必须先看远端：只看本地镜像会把「远端已有、本地没拉过」判成不存在，
+    随后 push 被拒，错误被误报成「没有写权限」。
+    """
+    url = safe_remote_url(url)
+    branch = validate_branch(branch)
+    result = _run_net(
+        [
+            git_binary(), "ls-remote", "--heads", url,
+            f"refs/heads/{branch}",
+        ],
+        timeout=timeout,
+        attempts=1,
+    )
+    if result.returncode != 0:
+        raise ApiError(400, "REPO_UNREACHABLE", "仓库不可达，请检查地址与凭证")
+    ref = f"refs/heads/{branch}"
+    for line in result.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 2 and parts[1].strip() == ref:
+            return parts[0].strip()
+    return ""
+
+
 def create_remote_branch(project, branch, base=""):
     """从基线在远端建一条开发分支。
 
     平台平时只拿只读 Deploy Key；只有仓库地址本身带写权限（如 HTTPS 令牌）
-    时这一步才会成功，失败时把 git 的原因原样抛给调用方，让用户手动创建。
+    时这一步才会成功，失败时返回脱敏后的原因，让用户手动创建。
     """
     branch = validate_branch(branch)
     base = validate_branch(base or project.main_branch or "main")
+    url = safe_remote_url(clone_url_of(project))
+
+    remote_head = remote_branch_head(url, branch)
+    if remote_head:
+        return {
+            "name": branch,
+            "base_branch": base,
+            "head_sha": remote_head,
+            "created": False,
+        }
+
     repo = ensure_mirror(project)
     base_sha = rev_parse(repo, base)
     if not base_sha:
         raise ApiError(
             400, "BASE_BRANCH_NOT_FOUND", f"镜像里找不到基线分支 {base}，请先同步仓库"
         )
-    existing = rev_parse(repo, branch)
-    if existing:
-        return {
-            "name": branch,
-            "base_branch": base,
-            "head_sha": existing,
-            "created": False,
-        }
-    url = safe_remote_url(clone_url_of(project))
     result = _run_net(
         [
             git_binary(), "-C", str(repo), "push", url,
@@ -323,6 +377,13 @@ def create_remote_branch(project, branch, base=""):
         attempts=1,
     )
     if result.returncode != 0:
+        stderr = sanitize_git_text(result.stderr, [str(repo)])
+        logger.warning(
+            "create_remote_branch failed: project=%s branch=%s stderr=%s",
+            project.id,
+            branch,
+            stderr,
+        )
         manual = f"git checkout -b {branch} {base} && git push -u origin {branch}"
         raise ApiError(
             400,
@@ -332,7 +393,8 @@ def create_remote_branch(project, branch, base=""):
                 "branch": branch,
                 "base_branch": base,
                 "manual_command": manual,
-                "stderr": (result.stderr or "").strip()[:300],
+                "reason": "push_rejected",
+                "stderr": stderr,
             },
         )
     # 镜像里的 ref 立即补齐，下次 fetch 前页面也能看到这条分支

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
@@ -453,7 +454,7 @@ class StoryBranchTests(McpBaseTest):
         self.assertTrue(result.get("isError"))
         self.assertEqual(json.loads(text)["error"]["code"], "BRANCH_NOT_CREATED")
 
-    def test_none_decision_clears_branch(self):
+    def test_none_decision_rejects_branch_name(self):
         _, raw = self.issue(self.owner, ["story:read", "story:write"])
         _, result, text = self.call(
             raw,
@@ -464,6 +465,23 @@ class StoryBranchTests(McpBaseTest):
                 "branch_decision": "none",
                 "branch_name": "feature/ignored",
                 "idempotency_key": "branch-5",
+            },
+        )
+        self.assertTrue(result.get("isError"))
+        self.assertEqual(
+            json.loads(text)["error"]["code"], "BRANCH_DECISION_CONFLICT"
+        )
+
+    def test_none_decision_clears_branch(self):
+        _, raw = self.issue(self.owner, ["story:read", "story:write"])
+        _, result, text = self.call(
+            raw,
+            "create_story",
+            {
+                "title": "不绑分支",
+                "project_id": self.project.id,
+                "branch_decision": "none",
+                "idempotency_key": "branch-6",
             },
         )
         self.assertFalse(result.get("isError"), text)
@@ -496,6 +514,61 @@ class StoryBranchTests(McpBaseTest):
         self.assertTrue(result.get("isError"))
         self.assertEqual(json.loads(text)["error"]["code"], "ROLE_NOT_ALLOWED")
 
+    @patch("apps.mcp.tools.story.git_ops.remote_branches")
+    def test_branch_listing_is_cached_with_short_timeout(self, remote):
+        self.project.repo_url = "https://example.com/repo.git"
+        self.project.save(update_fields=["repo_url"])
+        remote.return_value = [{"name": "main", "sha": "a" * 40}]
+        cache.clear()
+        _, raw = self.issue(self.member, ["story:read"])
+        for _ in range(2):
+            _, result, text = self.call(raw, "list_project_branches", {})
+            self.assertFalse(result.get("isError"), text)
+        self.assertEqual(remote.call_count, 1)
+        self.assertLessEqual(remote.call_args.kwargs["timeout"], 8)
+
+    @patch("apps.mcp.tools.story.git_ops.remote_branch_head", return_value="c" * 40)
+    @patch("apps.mcp.tools.story.git_ops.ensure_mirror")
+    def test_create_branch_detects_remote_only_branch(self, ensure_mirror, head):
+        self.project.repo_url = "https://example.com/repo.git"
+        self.project.save(update_fields=["repo_url"])
+        _, raw = self.issue(self.owner, ["story:read", "story:write"])
+        _, result, text = self.call(
+            raw,
+            "create_story_branch",
+            {"project_id": self.project.id, "branch_name": "feature/remote-only"},
+        )
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        self.assertFalse(payload["branch"]["created"])
+        self.assertEqual(payload["branch"]["head_sha"], "c" * 40)
+        ensure_mirror.assert_not_called()
+
+
+class GitTextSanitizeTests(TestCase):
+    def test_sanitize_git_text_hides_credentials_and_paths(self):
+        raw = (
+            "fatal: unable to access "
+            "'https://bob:token123@github.com/acme/repo.git/': "
+            "C:\\mirror\\team1-demo.git push declined"
+        )
+        clean = git_ops.sanitize_git_text(raw)
+        self.assertNotIn("token123", clean)
+        self.assertNotIn("bob", clean)
+        self.assertNotIn("C:\\mirror", clean)
+        self.assertIn("<path>", clean)
+
+    def test_sanitize_git_text_masks_credentials(self):
+        clean = git_ops.sanitize_git_text(
+            "remote: Invalid username or password for "
+            "https://alice:secret@example.com/acme/repo.git"
+        )
+        self.assertNotIn("alice", clean)
+        self.assertNotIn("secret", clean)
+        self.assertIn("<url>", clean)
+
+
+class StoryBranchRegisterTests(McpBaseTest):
     @patch("apps.mcp.tools.story.git_ops.create_remote_branch")
     def test_create_story_branch_registers_branch(self, create_remote):
         create_remote.return_value = {
@@ -604,7 +677,7 @@ class ReviewToolTests(McpBaseTest):
             creator=self.owner,
         )
 
-    def make_git_change_set(self):
+    def make_git_change_set(self, with_change_set=True):
         tmp = tempfile.mkdtemp(prefix="mcp-review-")
         self.addCleanup(shutil.rmtree, tmp, True)
         old_root = os.environ.get("GIT_MIRROR_ROOT")
@@ -663,7 +736,14 @@ class ReviewToolTests(McpBaseTest):
             type="feat",
             title="仓库评审",
             creator=self.member,
+            assignee=self.member,
+            project=self.project,
+            branch_name="feat/review",
+            base_branch="main",
+            status=Story.STATUS_PLANNING,
         )
+        if not with_change_set:
+            return story
         return ChangeSet.objects.create(
             project=self.project,
             story=story,
@@ -674,6 +754,47 @@ class ReviewToolTests(McpBaseTest):
             title="仓库评审",
             creator=self.member,
         )
+
+    def test_create_change_set_advances_story_to_pending_accept(self):
+        story = self.make_git_change_set(with_change_set=False)
+        _, raw = self.issue(
+            self.member,
+            ["review:read", "review:write", "story:read", "story:write"],
+        )
+        _, result, text = self.call(
+            raw,
+            "create_change_set",
+            {"story_id": story.id},
+            endpoint="review",
+        )
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        self.assertEqual(payload["story"]["status"], "pending_accept")
+        self.assertEqual(
+            [row["action"] for row in payload["transitions"]],
+            ["start", "submit_test", "submit_accept"],
+        )
+        self.assertTrue(payload["change_set"]["id"])
+        self.assertNotIn("warnings", payload)
+        story.refresh_from_db()
+        self.assertEqual(story.status, "pending_accept")
+        self.assertEqual(ChangeSet.objects.filter(story=story).count(), 1)
+
+    def test_create_change_set_without_story_scope_keeps_status(self):
+        story = self.make_git_change_set(with_change_set=False)
+        _, raw = self.issue(self.member, ["review:read", "review:write"])
+        _, result, text = self.call(
+            raw,
+            "create_change_set",
+            {"story_id": story.id},
+            endpoint="review",
+        )
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        story.refresh_from_db()
+        self.assertEqual(story.status, "planning")
+        self.assertTrue(payload["change_set"]["id"])
+        self.assertTrue(payload.get("warnings"))
 
     def test_submit_round_and_verdict(self):
         change_set = self.make_git_change_set()

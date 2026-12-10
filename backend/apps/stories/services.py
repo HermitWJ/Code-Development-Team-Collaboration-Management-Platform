@@ -31,6 +31,12 @@ DOING_STATUSES = {
     Story.STATUS_PENDING_ACCEPT,
     Story.STATUS_ACCEPTED,
 }
+# 自动提交验收时沿合法路径补齐的前置动作（状态机里没有一键跳转）
+ADVANCE_TO_ACCEPT_ACTIONS = {
+    Story.STATUS_PLANNING: ("start", "submit_test", "submit_accept"),
+    Story.STATUS_DEVELOPING: ("submit_test", "submit_accept"),
+    Story.STATUS_PENDING_TEST: ("submit_accept",),
+}
 SHORTSTAT_PATTERN = git_ops.SHORTSTAT_PATTERN
 
 
@@ -144,6 +150,37 @@ def perform_transition(story, user, role, action, version, remark):
             enqueue_first_review(change_set)
     notify_status_change(story, user, from_status, to_status)
     return story, from_status, to_status
+
+
+def advance_to_pending_accept(story, user, role, remark=""):
+    """把需求单沿合法路径推进到待验收，返回 (story, 流转步骤)。
+
+    状态机没有「一键到待验收」：规划中要先开始开发、提交测试，最后提交验收。
+    每一步都复用 perform_transition，角色/负责人/版本/通知/门禁与页面完全一致；
+    最后一步进入待验收时会自动建变更集。
+    """
+    if story.status == Story.STATUS_PENDING_ACCEPT:
+        return story, []
+    actions = ADVANCE_TO_ACCEPT_ACTIONS.get(story.status)
+    if actions is None:
+        raise ApiError(
+            409,
+            "TRANSITION_NOT_ALLOWED",
+            f"当前状态（{story.get_status_display()}）不能提交验收",
+        )
+    steps = []
+    for action in actions:
+        story, from_status, to_status = perform_transition(
+            story, user, role, action, story.version, remark
+        )
+        steps.append(
+            {
+                "action": action,
+                "from_status": from_status,
+                "to_status": to_status,
+            }
+        )
+    return story, steps
 
 
 def notify_assignee(story, user_id, version):

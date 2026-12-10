@@ -16,13 +16,17 @@ from apps.code.models import ChangeSet, ReviewComment
 from apps.code.review_service import (
     add_comment,
     build_readiness,
+    create_or_refresh_change_set,
     refresh_change_set,
     submit_review,
     update_comment,
 )
 from apps.common.exceptions import ApiError
 from apps.common.permissions import REVIEWER_ROLES
+from apps.stories.models import Story
 from apps.stories.serializers import user_brief
+from apps.stories.services import advance_to_pending_accept
+from apps.teams.models import TeamMember
 
 SEVERITIES = {"p0", "p1", "p2"}
 SIDES = {"new", "old"}
@@ -232,6 +236,99 @@ def list_change_sets(ctx, args):
         ],
         "total": len(rows),
     }
+
+
+def create_change_set(ctx, args):
+    """按需求单创建/刷新变更集；默认先把需求单推进到待验收。
+
+    进入待验收会触发现有「自动建变更集」逻辑，这里再刷新一次，保证返回的
+    head 与文件统计是最新的。状态推进失败（不是负责人/管理员）不阻断评审，
+    在结果里给出 story_advance_warning，由 AI 转告用户。
+    """
+    try:
+        story_id = int(args.get("story_id"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "INVALID_PARAM", "story_id 不合法")
+    story = (
+        Story.objects.select_related("project", "assignee")
+        .filter(id=story_id, team_id=ctx.team.id, is_deleted=False)
+        .first()
+    )
+    if story is None:
+        raise ApiError(404, "STORY_NOT_FOUND", "需求单不存在")
+    if not story.project_id or not story.branch_name:
+        raise ApiError(
+            400,
+            "STORY_BRANCH_MISSING",
+            "需求单未绑定项目或开发分支，无法创建变更集",
+            {"project_id": story.project_id, "branch_name": story.branch_name},
+        )
+
+    assignee_id = args.get("assignee_id")
+    if assignee_id not in (None, ""):
+        try:
+            assignee_id = int(assignee_id)
+        except (TypeError, ValueError):
+            raise ApiError(400, "INVALID_PARAM", "assignee_id 不合法")
+        if not TeamMember.objects.filter(
+            team_id=ctx.team.id,
+            user_id=assignee_id,
+            role__in=REVIEWER_ROLES,
+        ).exists():
+            raise ApiError(
+                400, "INVALID_PARAM", "评审对接人必须是团队管理员或验收负责人"
+            )
+    else:
+        assignee_id = None
+
+    advance = args.get("advance_to_pending_accept", True)
+    if isinstance(advance, str):
+        advance = advance.strip().lower() not in ("false", "0", "no", "off")
+    steps = []
+    advance_warning = ""
+    if advance and story.status != Story.STATUS_PENDING_ACCEPT:
+        try:
+            ctx.require_scope("story:write")
+            story, steps = advance_to_pending_accept(
+                story,
+                ctx.user,
+                ctx.role,
+                "MCP 创建变更集，自动提交待验收",
+            )
+        except ApiError as exc:
+            advance_warning = exc.message
+
+    change_set = create_or_refresh_change_set(
+        ctx.team,
+        story.project,
+        story.branch_name,
+        ctx.user,
+        story_id=story.id,
+        assignee_id=assignee_id,
+    )
+    change_set = (
+        ChangeSet.objects.filter(id=change_set.id)
+        .select_related("project", "story", "creator", "assignee")
+        .prefetch_related("reviews", "comments")
+        .first()
+    )
+    payload = _change_set_payload(change_set)
+    payload["story"] = {
+        "id": story.id,
+        "story_no": story.story_no,
+        "status": story.status,
+        "status_label": story.get_status_display(),
+        "version": story.version,
+    }
+    payload["transitions"] = steps
+    warnings = []
+    if advance_warning:
+        warnings.append(f"需求单状态未推进：{advance_warning}")
+    if story.status != Story.STATUS_PENDING_ACCEPT:
+        warnings.append("需求单尚未进入待验收，验收门禁暂时不生效")
+    if warnings:
+        payload["warnings"] = warnings
+    return payload
 
 
 def get_change_set(ctx, args):
@@ -725,6 +822,36 @@ TOOLS = [
             },
         },
         "handler": list_change_sets,
+    },
+    {
+        "name": "create_change_set",
+        "title": "创建变更集",
+        "description": (
+            "按需求单创建或刷新变更集。默认先把需求单沿合法路径推进到待验收"
+            "（规划中→开发中→待测试→待验收），进入待验收会自动建变更集；"
+            "状态推进失败会返回 warnings，但不阻断评审。"
+        ),
+        "scope": "review:write",
+        "read_only": False,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "story_id": {
+                    "type": "integer",
+                    "description": "需求单 ID，必须已绑定项目与开发分支",
+                },
+                "advance_to_pending_accept": {
+                    "type": "boolean",
+                    "description": "默认 true；false 时只建变更集，不改需求单状态",
+                },
+                "assignee_id": {
+                    "type": "integer",
+                    "description": "可选：评审对接人，须为管理员/验收负责人",
+                },
+            },
+            "required": ["story_id"],
+        },
+        "handler": create_change_set,
     },
     {
         "name": "get_change_set",
