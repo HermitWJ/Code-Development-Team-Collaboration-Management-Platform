@@ -951,6 +951,75 @@
   color: var(--ink-3);
 }
 
+/* ---------- 说明编辑器：富文本 / Markdown 双格式 ---------- */
+.desc-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.desc-editor__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.desc-editor__tabs {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--line-base);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+}
+.desc-editor__tab {
+  padding: 4px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--fs-label);
+  cursor: pointer;
+  transition: background-color var(--t-fast) var(--ease-standard),
+    color var(--t-fast) var(--ease-standard);
+}
+.desc-editor__tab.is-active {
+  background: var(--bg-raised);
+  color: var(--ink);
+}
+.desc-editor__textarea {
+  width: 100%;
+  min-height: 180px;
+  max-height: 320px;
+  padding: var(--space-4);
+  border: 1px solid var(--line-base);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  line-height: 1.7;
+  resize: vertical;
+  outline: none;
+}
+.desc-editor__textarea:focus {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+.desc-editor__preview {
+  min-height: 180px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: var(--space-4);
+  border: 1px solid var(--line-base);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+.desc-editor__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-label);
+  color: var(--ink-3);
+}
+
 /* 富文本内容：编辑区与详情页 v-html 共用 */
 .rich-content h1, .rich-editor__body h1 { font-size: 22px; margin: 12px 0 8px; }
 .rich-content h2, .rich-editor__body h2 { font-size: 18px; margin: 12px 0 8px; }

@@ -6,7 +6,7 @@ import { storyApi } from '../../../api/story'
 import { STORY_TYPES } from '../../../config/constants'
 import { useProjectStore } from '../../../stores/project'
 import { useTeamStore } from '../../../stores/team'
-import RichTextEditor from './RichTextEditor.vue'
+import DescriptionEditor from './DescriptionEditor.vue'
 
 const props = defineProps({ teamId: { type: Number, default: 0 } })
 const emit = defineEmits(['close', 'created'])
@@ -20,6 +20,7 @@ const form = ref({
   type: 'feat',
   title: '',
   description: '',
+  description_format: 'html',
   assignee_id: '',
   priority: 'medium',
   project_id: project.currentProjectId || '',
@@ -61,6 +62,7 @@ async function submit() {
       type: form.value.type,
       title: form.value.title.trim(),
       description: form.value.description,
+      description_format: form.value.description_format,
       assignee_id: form.value.assignee_id || null,
       priority: form.value.priority,
       project_id: form.value.project_id || null,
@@ -116,8 +118,14 @@ async function submit() {
 
           <div class="field">
             <div class="field__label">说明</div>
-            <RichTextEditor v-model="form.description" :team-id="teamId" />
-            <div class="field__hint">像 Word 一样排版，可插入图片与视频；服务端会过滤危险内容</div>
+            <DescriptionEditor
+              v-model="form.description"
+              v-model:format="form.description_format"
+              :team-id="teamId"
+            />
+            <div class="field__hint">
+              可在富文本与 Markdown 之间切换；两种格式都会按原文保存并正确展示
+            </div>
           </div>
 
           <div class="field">
