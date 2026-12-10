@@ -21,33 +21,38 @@ function escapeHtml(text) {
 function safeUrl(raw) {
   const text = String(raw || '').trim().replace(/^<|>$/g, '')
   if (!text) return ''
-  if (/^(https?:\/\/|mailto:|\/|#)/i.test(text)) return escapeHtml(text)
+  // raw 已经过 escapeHtml，这里只做协议白名单，不能再转义一次
+  if (/^(https?:\/\/|mailto:|\/|#)/i.test(text)) return text
   return ''
 }
 
 function renderInline(raw) {
-  const codes = []
+  const slots = []
+  const stash = (html) => {
+    slots.push(html)
+    return `\u0002${slots.length - 1}\u0002`
+  }
   let text = escapeHtml(raw)
-  text = text.replace(/`([^`]+)`/g, (_, code) => {
-    codes.push(`<code>${code}</code>`)
-    return `\u0001${codes.length - 1}\u0001`
-  })
+  // 行内代码、链接与图片先换成占位符，避免后续强调替换改到 href 内部
+  text = text.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${code}</code>`))
   text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match, alt, url) => {
     const src = safeUrl(url)
     if (!src) return match
-    return `<img src="${src}" alt="${alt}" loading="lazy">`
+    return stash(`<img src="${src}" alt="${alt}" loading="lazy">`)
   })
   text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
     const href = safeUrl(url)
     if (!href) return match
-    return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`
+    return stash(
+      `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`
+    )
   })
   text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
   text = text.replace(/__([^_]+)__/g, '<strong>$1</strong>')
   text = text.replace(/~~([^~]+)~~/g, '<del>$1</del>')
   text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
   text = text.replace(/(^|[^_\w])_([^_\n]+)_/g, '$1<em>$2</em>')
-  return text.replace(/\u0001(\d+)\u0001/g, (_, index) => codes[Number(index)] || '')
+  return text.replace(/\u0002(\d+)\u0002/g, (_, index) => slots[Number(index)] || '')
 }
 
 function isTableRow(line) {

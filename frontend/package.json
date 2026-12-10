@@ -4,10 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npm run check:css-vars && vite",
-    "build": "npm run check:css-vars && vite build",
+    "dev": "npm run check:css-vars && npm run check:markdown && vite",
+    "build": "npm run check:css-vars && npm run check:markdown && vite build",
     "preview": "vite preview",
-    "check:css-vars": "node scripts/check-css-vars.mjs"
+    "check:css-vars": "node scripts/check-css-vars.mjs",
+    "check:markdown": "node scripts/check-markdown.mjs"
   },
   "dependencies": {
     "vue": "^3.4.21",

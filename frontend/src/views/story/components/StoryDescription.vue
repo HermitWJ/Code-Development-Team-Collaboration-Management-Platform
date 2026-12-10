@@ -5,11 +5,12 @@ import { renderMarkdown } from '../../../utils/markdown'
 
 const props = defineProps({
   text: { type: String, default: '' },
-  format: { type: String, default: 'html' },
+  // 缺失/未知格式一律按 markdown 渲染（先转义），避免漏传时把原文当 HTML 直出
+  format: { type: String, default: 'markdown' },
 })
 
 const html = computed(() =>
-  props.format === 'markdown' ? renderMarkdown(props.text) : props.text || ''
+  props.format === 'html' ? props.text || '' : renderMarkdown(props.text)
 )
 </script>
 
