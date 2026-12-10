@@ -169,7 +169,6 @@ function retry() {
         <span class="u-label">开发分支</span>
         <span class="u-num page__count">{{ branchRows.length }}</span>
         <button
-          v-if="team.canManage"
           class="btn btn--sm"
           :disabled="busyBranch === '__all__'"
           @click="syncAll"
@@ -353,7 +352,6 @@ function retry() {
                 对比 {{ group.base_branch }}...{{ group.name }} ↗
               </a>
               <button
-                v-if="team.canManage"
                 class="btn btn--sm"
                 :disabled="busyBranch === group.name"
                 @click="syncNow(group)"

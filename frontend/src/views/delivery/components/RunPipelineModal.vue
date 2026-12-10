@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import DeployLog from './DeployLog.vue'
+import { codeApi } from '../../../api/code'
 import { deliveryApi } from '../../../api/delivery'
 import { useToastStore } from '../../../stores/toast'
 
@@ -20,6 +21,7 @@ const branch = ref(props.pipeline.production_branch || props.pipeline.default_br
 const note = ref('')
 const options = ref([])
 const loading = ref(false)
+const syncing = ref(false)
 const submitting = ref(false)
 const error = ref('')
 const deployment = ref(null)
@@ -42,6 +44,25 @@ async function loadBranches() {
     error.value = err.message
   } finally {
     loading.value = false
+  }
+}
+
+async function syncBranches() {
+  if (!props.pipeline.project_id) {
+    await loadBranches()
+    return
+  }
+  syncing.value = true
+  error.value = ''
+  try {
+    await codeApi.syncNow(props.teamId, {
+      project_id: props.pipeline.project_id,
+    })
+    await loadBranches()
+  } catch (err) {
+    error.value = err.message
+  } finally {
+    syncing.value = false
   }
 }
 
@@ -89,7 +110,7 @@ function openRecord() {
   emit('close')
 }
 
-onMounted(loadBranches)
+onMounted(syncBranches)
 </script>
 
 <template>
@@ -112,7 +133,11 @@ onMounted(loadBranches)
         <div class="run-modal__grid">
           <label class="field">
             <span class="field__label">发布分支</span>
-            <select v-model="branch" class="field__control u-mono" :disabled="loading">
+            <select
+              v-model="branch"
+              class="field__control u-mono"
+              :disabled="loading || syncing"
+            >
               <option v-for="option in options" :key="option.name" :value="option.name">
                 {{ option.name }}{{ option.is_production ? '（生产）' : '' }}
               </option>
@@ -123,6 +148,14 @@ onMounted(loadBranches)
               <template v-if="pipeline.allowed_branch_glob?.length">
                 · {{ pipeline.allowed_branch_glob.join(' / ') }}
               </template>
+              <button
+                type="button"
+                class="btn btn--quiet btn--sm run-modal__sync"
+                :disabled="syncing || loading"
+                @click="syncBranches"
+              >
+                {{ syncing ? '同步中…' : '同步最新分支' }}
+              </button>
             </span>
           </label>
           <label class="field">
@@ -173,7 +206,11 @@ onMounted(loadBranches)
 
         <div class="modal__actions">
           <button class="btn" @click="emit('close')">取消</button>
-          <button class="btn btn--primary" :disabled="submitting || loading" @click="startDeploy">
+          <button
+            class="btn btn--primary"
+            :disabled="submitting || loading || syncing"
+            @click="startDeploy"
+          >
             {{ submitting ? '正在创建任务…' : '开始部署' }}
           </button>
         </div>
@@ -279,6 +316,7 @@ onMounted(loadBranches)
   font-size: var(--fs-label);
 }
 .run-modal__hint { margin-top: var(--space-3); font-size: var(--fs-label); color: var(--ink-3); }
+.run-modal__sync { margin-left: var(--space-2); }
 .run-modal__result { margin-right: auto; font-size: var(--fs-body); font-weight: 600; }
 .run-modal__result[data-status="success"] { color: var(--accent); }
 .run-modal__result[data-status="failed"],
