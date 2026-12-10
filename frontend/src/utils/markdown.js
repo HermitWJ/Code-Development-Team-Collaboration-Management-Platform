@@ -26,6 +26,29 @@ function safeUrl(raw) {
   return ''
 }
 
+function emphasize(text) {
+  let out = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+  out = out.replace(/__([^_]+)__/g, '<strong>$1</strong>')
+  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>')
+  out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+  out = out.replace(/(^|[^_\w])_([^_\n]+)_/g, '$1<em>$2</em>')
+  return out
+}
+
+function expandSlots(text, slots) {
+  let out = text
+  // 链接文字里的占位符会随外层标签一起存进 slots，必须反复展开到稳定
+  for (let i = 0; i <= slots.length; i += 1) {
+    const next = out.replace(
+      /\u0002(\d+)\u0002/g,
+      (_, index) => slots[Number(index)] || ''
+    )
+    if (next === out) break
+    out = next
+  }
+  return out
+}
+
 function renderInline(raw) {
   const slots = []
   const stash = (html) => {
@@ -38,21 +61,19 @@ function renderInline(raw) {
   text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match, alt, url) => {
     const src = safeUrl(url)
     if (!src) return match
-    return stash(`<img src="${src}" alt="${alt}" loading="lazy">`)
+    return stash(`<img src="${src}" alt="${emphasize(alt)}" loading="lazy">`)
   })
   text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
     const href = safeUrl(url)
     if (!href) return match
     return stash(
-      `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`
+      `<a href="${href}" target="_blank" rel="noopener noreferrer">${emphasize(
+        label
+      )}</a>`
     )
   })
-  text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-  text = text.replace(/__([^_]+)__/g, '<strong>$1</strong>')
-  text = text.replace(/~~([^~]+)~~/g, '<del>$1</del>')
-  text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-  text = text.replace(/(^|[^_\w])_([^_\n]+)_/g, '$1<em>$2</em>')
-  return text.replace(/\u0002(\d+)\u0002/g, (_, index) => slots[Number(index)] || '')
+  text = emphasize(text)
+  return expandSlots(text, slots)
 }
 
 function isTableRow(line) {

@@ -243,22 +243,72 @@ const ballHint = computed(() => {
   }
 })
 
-// 评论记录按评审轮次分组；没有挂到轮次上的属于「本轮进行中」
-const rounds = computed(() => {
-  const groups = []
-  const pending = comments.value.filter((row) => !row.review)
-  if (pending.length) {
-    groups.push({ key: 'pending', review: null, comments: pending })
-  }
-  reviews.value.forEach((review) => {
-    groups.push({
-      key: `review-${review.id}`,
-      review,
-      comments: comments.value.filter((row) => row.review === review.id),
+// 评论按 AI 轮次分组：每轮一张独立卡片，具体意见折叠在卡片里
+const commentRounds = computed(() => {
+  const groups = new Map()
+  const loose = []
+  comments.value.forEach((row) => {
+    if (row.ai_run) {
+      if (!groups.has(row.ai_run)) groups.set(row.ai_run, [])
+      groups.get(row.ai_run).push(row)
+    } else {
+      loose.push(row)
+    }
+  })
+
+  const rows = []
+  ;(ai.value?.runs || []).forEach((run) => {
+    const list = groups.get(run.id) || []
+    groups.delete(run.id)
+    rows.push({
+      key: `run-${run.id}`,
+      run,
+      roundNo: run.round_no || 0,
+      comments: list,
+      unresolved: list.filter((row) => !row.resolved).length,
+      loose: false,
     })
   })
-  return groups
+  // 超出最近 20 轮的旧意见：仍按轮次 id 保留，避免被静默吞掉
+  groups.forEach((list, runId) => {
+    rows.push({
+      key: `run-${runId}`,
+      run: null,
+      roundNo: 0,
+      comments: list,
+      unresolved: list.filter((row) => !row.resolved).length,
+      loose: false,
+    })
+  })
+  rows.sort((a, b) => b.roundNo - a.roundNo || b.key.localeCompare(a.key))
+  if (loose.length) {
+    rows.push({
+      key: 'loose',
+      run: null,
+      roundNo: 0,
+      comments: loose,
+      unresolved: loose.filter((row) => !row.resolved).length,
+      loose: true,
+    })
+  }
+  return rows
 })
+
+const reviewCards = computed(() =>
+  reviews.value.slice().sort((a, b) => b.id - a.id)
+)
+const roundCount = computed(
+  () => commentRounds.value.filter((row) => row.run).length
+)
+const openRounds = ref({})
+
+function toggleRound(key) {
+  openRounds.value = { ...openRounds.value, [key]: !openRounds.value[key] }
+}
+
+function isRoundOpen(key) {
+  return Boolean(openRounds.value[key])
+}
 
 async function load() {
   if (!teamId.value || !changeSetId.value) return
@@ -658,42 +708,99 @@ function openCommit(row) {
           <section v-if="activeTab === 'comments'" class="card">
             <div class="card__head">
               <h2 class="card__title">评论记录</h2>
-              <span class="u-label">{{ rounds.length }} 轮 / {{ openCount }} 条未解决</span>
+              <span class="u-label">
+                {{ roundCount }} 轮 / {{ reviewCards.length }} 次结论 / {{ openCount }} 条未解决
+              </span>
             </div>
 
-            <div v-if="!rounds.length" class="u-muted empty-tip">
+            <div
+              v-if="!commentRounds.length && !reviewCards.length"
+              class="u-muted empty-tip"
+            >
               还没有评论。去「File Changes」页签，在代码行右侧点评论图标。
             </div>
 
-            <div v-else class="rounds">
-              <section v-for="round in rounds" :key="round.key" class="round">
-                <header class="round__head">
-                  <span v-if="round.review" class="verdict" :data-verdict="round.review.verdict">
-                    {{ round.review.verdict_label }}
+            <div v-else class="review-feed">
+              <section
+                v-for="review in reviewCards"
+                :key="`verdict-${review.id}`"
+                class="review-card review-card--verdict"
+                :data-verdict="review.verdict"
+              >
+                <div class="review-card__head review-card__head--static">
+                  <span class="verdict" :data-verdict="review.verdict">
+                    {{ review.verdict_label }}
                   </span>
-                  <span v-else class="verdict" data-verdict="pending">本轮进行中</span>
-                  <span v-if="round.review" class="round__title">
-                    {{ round.review.reviewer?.display_name }} ·
-                    {{ round.review.head_short_sha || '—' }} ·
-                    {{ formatTime(round.review.created_at) }}
+                  <span class="review-card__meta">
+                    {{ review.reviewer?.display_name }} ·
+                    {{ review.head_short_sha || '—' }} ·
+                    {{ formatTime(review.created_at) }}
                   </span>
-                  <span v-else class="round__title">提交结论后，这一轮评论会归档</span>
-                  <span class="u-label round__count">{{ round.comments.length }} 条意见</span>
-                </header>
-                <p v-if="round.review?.summary" class="round__summary">
-                  {{ round.review.summary }}
-                </p>
-                <div v-if="!round.comments.length" class="u-muted round__empty">
-                  这一轮没有行级意见。
+                  <span class="u-label review-card__count">人工结论</span>
                 </div>
-                <ReviewCommentCard
-                  v-for="comment in round.comments"
-                  :key="comment.id"
-                  :comment="comment"
-                  :team-id="teamId"
-                  :change-set-id="changeSetId"
-                  @changed="refreshState"
-                />
+                <p v-if="review.summary" class="review-card__summary">
+                  {{ review.summary }}
+                </p>
+              </section>
+
+              <section
+                v-for="round in commentRounds"
+                :key="round.key"
+                class="review-card"
+              >
+                <button
+                  type="button"
+                  class="review-card__head"
+                  @click="toggleRound(round.key)"
+                >
+                  <template v-if="round.run">
+                    <span class="u-label">第 {{ round.run.round_no }} 轮</span>
+                    <span class="verdict" :data-verdict="round.run.verdict">
+                      {{ round.run.verdict_label || round.run.status_label }}
+                    </span>
+                    <span class="review-card__meta">
+                      {{ formatTime(round.run.created_at) }}
+                    </span>
+                    <span class="u-label review-card__count">
+                      {{ round.comments.length }} 条意见
+                      <template v-if="round.unresolved">
+                        · {{ round.unresolved }} 条未解决
+                      </template>
+                    </span>
+                  </template>
+                  <template v-else>
+                    <span class="u-label">{{ round.loose ? '人工意见' : '评审轮次' }}</span>
+                    <span class="u-label review-card__count">
+                      {{ round.comments.length }} 条意见
+                    </span>
+                  </template>
+                  <span class="review-card__toggle">
+                    {{ isRoundOpen(round.key) ? '收起' : '展开' }}
+                  </span>
+                </button>
+
+                <p v-if="round.run?.summary" class="review-card__summary">
+                  {{ round.run.summary }}
+                </p>
+                <p
+                  v-if="!round.comments.length"
+                  class="u-muted review-card__empty"
+                >
+                  这一轮没有行级意见。
+                </p>
+                <div
+                  v-else-if="isRoundOpen(round.key)"
+                  class="review-card__comments"
+                >
+                  <ReviewCommentCard
+                    v-for="comment in round.comments"
+                    :key="comment.id"
+                    :comment="comment"
+                    :team-id="teamId"
+                    :change-set-id="changeSetId"
+                    @changed="refreshState"
+                  />
+                </div>
               </section>
             </div>
           </section>
@@ -1387,21 +1494,61 @@ function openCommit(row) {
 }
 .composer__sev { width: 120px; }
 
-.rounds { display: flex; flex-direction: column; gap: var(--space-6); }
-.round { border-top: 1px solid var(--line-base); padding-top: var(--space-3); }
-.round:first-child { border-top: 0; padding-top: 0; }
-.round__head { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
-.round__title { font-size: 11px; color: var(--ink-3); }
-.round__count { margin-left: auto; }
-.round__summary {
-  margin: var(--space-2) 0;
-  padding: var(--space-2) var(--space-3);
-  border-left: 2px solid var(--line-base);
+.review-feed { display: flex; flex-direction: column; gap: var(--space-3); }
+.review-card {
+  border: 1px solid var(--line-base);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+.review-card--verdict { border-left: 3px solid var(--line-base); }
+.review-card--verdict[data-verdict="approve"] { border-left-color: var(--status-released); }
+.review-card--verdict[data-verdict="request_changes"] { border-left-color: var(--signal-error); }
+.review-card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  background: var(--bg-sunken);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.review-card__head--static { cursor: default; }
+.review-card__head:hover { background: var(--bg-raised); }
+.review-card__head--static:hover { background: var(--bg-sunken); }
+.review-card__meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.review-card__count { margin-left: auto; }
+.review-card__toggle { font-size: 11px; color: var(--accent); }
+.review-card__summary {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--line-hair);
   color: var(--ink-2);
   font-size: var(--fs-label);
-  line-height: 1.6;
+  line-height: 1.7;
 }
-.round__empty { padding: var(--space-2) 0; font-size: var(--fs-label); }
+.review-card__comments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: 1px dashed var(--line-hair);
+}
+.review-card__comments :deep(.rc) { margin: 0; }
+.review-card__empty {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px dashed var(--line-hair);
+  font-size: var(--fs-label);
+}
 
 .verdict { padding: 0 6px; border: 1px solid var(--line-base); font-size: 11px; }
 .verdict[data-verdict="approve"] { color: var(--status-released); border-color: var(--status-released); }

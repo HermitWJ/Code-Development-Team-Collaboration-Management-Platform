@@ -37,6 +37,18 @@ const CASES = [
     excludes: ['<a '],
   },
   {
+    name: '链接文字里的行内代码能展开',
+    input: '[`code`](https://b.com)',
+    includes: ['<a href="https://b.com"', '<code>code</code>'],
+    excludes: ['\u0002'],
+  },
+  {
+    name: '链接文字里的加粗能展开',
+    input: '[**重要**](https://a.com)',
+    includes: ['<strong>重要</strong>'],
+    excludes: ['\u0002'],
+  },
+  {
     name: '正常强调仍然生效',
     input: '这里 **加粗** 和 *斜体*',
     includes: ['<strong>加粗</strong>', '<em>斜体</em>'],
@@ -49,11 +61,13 @@ for (const item of CASES) {
   const html = renderMarkdown(item.input)
   const missing = (item.includes || []).filter((text) => !html.includes(text))
   const leaked = (item.excludes || []).filter((text) => html.includes(text))
-  if (missing.length || leaked.length) {
+  const dangling = html.includes('\u0002') ? ['未展开的占位符'] : []
+  if (missing.length || leaked.length || dangling.length) {
     failed += 1
     console.error(`[FAIL] ${item.name}`)
     if (missing.length) console.error(`  缺少：${missing.join(', ')}`)
     if (leaked.length) console.error(`  不应出现：${leaked.join(', ')}`)
+    if (dangling.length) console.error(`  ${dangling.join(', ')}`)
     console.error(`  实际：${html}`)
   }
 }
