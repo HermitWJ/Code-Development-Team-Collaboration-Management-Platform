@@ -6,6 +6,7 @@
 
 import base64
 
+from django.core.cache import cache
 from django.db.models import Q
 from django.utils.dateparse import parse_datetime
 
@@ -32,6 +33,9 @@ from apps.teams.serializers import user_brief
 STORY_STATUSES = {value for value, _ in Story.STATUS_CHOICES}
 # 建单时的分支决策：existing=沿用现有分支，new=刚创建的新分支，none=不绑定
 BRANCH_DECISIONS = {"existing", "new", "none"}
+# 分支探测放在建单同步路径里：超时要短，结果短缓存，失败降级为不校验
+BRANCH_PROBE_TIMEOUT = 6
+BRANCH_CACHE_SECONDS = 60
 
 
 def _project_brief(project):
@@ -105,7 +109,37 @@ def _bound_story_map(project):
     return result
 
 
-def _project_branches(project, timeout=25):
+def _branch_cache_key(project):
+    return (
+        f"mcp:branches:{project.team_id}:{project.id}:"
+        f"{project.clone_url or project.repo_url}"
+    )
+
+
+def _remote_branches_cached(project):
+    """远端分支短缓存：一次建单不该被网络探测拖慢，失败也只缓存一小会儿。"""
+    if not (project.clone_url or project.repo_url):
+        return [], ""
+    key = _branch_cache_key(project)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    rows = []
+    warning = ""
+    try:
+        rows = git_ops.remote_branches(
+            git_ops.clone_url_of(project),
+            timeout=BRANCH_PROBE_TIMEOUT,
+            attempts=1,
+        )
+    except ApiError as exc:
+        warning = exc.message
+    payload = (rows, warning)
+    cache.set(key, payload, BRANCH_CACHE_SECONDS)
+    return payload
+
+
+def _project_branches(project):
     """项目分支清单：远端为准，仓库不可达时退回平台已记录的分支。
 
     返回 (rows, main_branch, warning)。远端不可达只给 warning，不阻断
@@ -114,7 +148,6 @@ def _project_branches(project, timeout=25):
     main = project.main_branch or "main"
     rows = []
     seen = set()
-    warning = ""
 
     def push(name, sha="", source=""):
         if not name or name in seen:
@@ -122,15 +155,9 @@ def _project_branches(project, timeout=25):
         seen.add(name)
         rows.append({"name": name, "sha": sha or "", "source": source})
 
-    if project.clone_url or project.repo_url:
-        try:
-            remote = git_ops.remote_branches(
-                git_ops.clone_url_of(project), timeout=timeout, attempts=1
-            )
-            for item in remote:
-                push(item["name"], item.get("sha"), "remote")
-        except ApiError as exc:
-            warning = exc.message
+    remote, warning = _remote_branches_cached(project)
+    for item in remote:
+        push(item["name"], item.get("sha"), "remote")
     for item in CodeBranch.objects.filter(project=project).order_by("name"):
         push(item.name, item.head_sha, "platform")
     push(main, "", "project")
@@ -175,6 +202,14 @@ def _resolve_branch_decision(ctx, payload):
             },
         )
     if decision == "none":
+        if branch:
+            raise ApiError(
+                400,
+                "BRANCH_DECISION_CONFLICT",
+                "branch_decision=none 时不接受 branch_name：请改选 existing/new，"
+                "或清空 branch_name",
+                {"branch_name": branch},
+            )
         payload["branch_name"] = ""
         return project
     if not branch:
@@ -472,6 +507,7 @@ def create_story_branch(ctx, args):
         raise ApiError(400, "INVALID_PARAM", "branch_name 不能为空")
     base = str(args.get("base_branch") or "").strip()
     result = git_ops.create_remote_branch(project, branch, base)
+    cache.delete(_branch_cache_key(project))
     CodeBranch.objects.get_or_create(
         project=project,
         name=result["name"],

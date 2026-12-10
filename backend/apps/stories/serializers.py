@@ -365,18 +365,25 @@ class StoryUpdateSerializer(
 
     def validate(self, attrs):
         current = self.context.get("story")
-        fmt = (
-            attrs.get("description_format")
-            or (getattr(current, "description_format", "") if current else "")
-            or "html"
+        current_format = (
+            getattr(current, "description_format", "") if current else ""
         )
-        # 改了格式但没传正文时，旧正文按新格式重新净化，避免把 HTML 当 Markdown 展示
+        fmt = attrs.get("description_format") or current_format or "html"
+        # 跨格式单改会留下「HTML 标签当 Markdown」或「Markdown 当 HTML」的脏正文，
+        # 要求调用方同时提交转换后的正文，服务端不做隐式转换。
+        if (
+            "description_format" in attrs
+            and current is not None
+            and fmt != current_format
+            and "description" not in attrs
+        ):
+            raise ApiError(
+                400,
+                "DESCRIPTION_REQUIRED",
+                "切换说明格式时必须同时提交转换后的正文",
+            )
         if "description" in attrs:
             attrs["description"] = sanitize_description(attrs["description"], fmt)
-        elif "description_format" in attrs and current is not None:
-            attrs["description"] = sanitize_description(
-                current.description, fmt
-            )
         return attrs
 
     def validate_acceptance_criteria(self, value):
