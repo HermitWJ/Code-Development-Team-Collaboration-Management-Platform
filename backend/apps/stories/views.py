@@ -143,7 +143,8 @@ class StoryDetailView(TeamContextMixin, APIView):
             raise ApiError(403, "ROLE_NOT_ALLOWED", "只能编辑自己创建或负责的需求单")
 
         serializer = StoryUpdateSerializer(
-            data=request.data, context={"team_id": team.id}
+            data=request.data,
+            context={"team_id": team.id, "story": story},
         )
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)

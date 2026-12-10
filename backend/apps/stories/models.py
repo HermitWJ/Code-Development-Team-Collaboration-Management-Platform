@@ -81,6 +81,12 @@ class Story(models.Model):
     type = models.CharField(max_length=16, default="feat")
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
+    # 说明的书写格式：html=页面富文本编辑器，markdown=纯文本 Markdown（AI/MCP 默认）
+    description_format = models.CharField(
+        max_length=16,
+        choices=[("html", "富文本"), ("markdown", "Markdown")],
+        default="html",
+    )
     # 验收标准：AI 评审逐条对照的判据（[{text: "..."}]）；空数组表示未填写
     acceptance_criteria = models.JSONField(default=list, blank=True)
     status = models.CharField(

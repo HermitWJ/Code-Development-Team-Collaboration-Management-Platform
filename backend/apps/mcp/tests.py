@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
@@ -89,11 +90,14 @@ class McpProtocolTests(McpBaseTest):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(body["result"]["protocolVersion"], "2025-03-26")
+        self.assertIn("list_project_branches", body["result"]["instructions"])
         self.assertTrue(response["Mcp-Session-Id"])
 
         response = self.rpc(raw, "tools/list")
         names = {item["name"] for item in response.json()["result"]["tools"]}
         self.assertIn("create_story", names)
+        self.assertIn("list_project_branches", names)
+        self.assertIn("create_story_branch", names)
         self.assertIn("get_story", names)
         # 没有 story:accept，transition_story 仍可见，但最终动作会在调用时拒绝
         self.assertIn("transition_story", names)
@@ -353,6 +357,173 @@ class StoryToolTests(McpBaseTest):
         self.assertEqual(json.loads(text)["to_status"], "pending_test")
         story.refresh_from_db()
         self.assertEqual(story.status, "pending_test")
+
+
+class StoryBranchTests(McpBaseTest):
+    def test_create_story_requires_branch_decision(self):
+        _, raw = self.issue(self.owner, ["story:read", "story:write"])
+        _, result, text = self.call(
+            raw,
+            "create_story",
+            {
+                "title": "没说分支",
+                "project_id": self.project.id,
+                "idempotency_key": "branch-1",
+            },
+        )
+        self.assertTrue(result.get("isError"))
+        error = json.loads(text)["error"]
+        self.assertEqual(error["code"], "BRANCH_DECISION_REQUIRED")
+        self.assertIn("list_project_branches", error["message"])
+        self.assertEqual(Story.objects.filter(team=self.team).count(), 0)
+
+    def test_list_project_branches_uses_platform_records(self):
+        CodeBranch.objects.create(
+            project=self.project,
+            name="feature/COL-2",
+            base_branch="main",
+            head_sha="a" * 40,
+        )
+        Story.objects.create(
+            team=self.team,
+            story_no="COL-2",
+            no_seq=2,
+            type="feat",
+            title="已有分支",
+            creator=self.owner,
+            project=self.project,
+            branch_name="feature/COL-2",
+        )
+        _, raw = self.issue(self.member, ["story:read"])
+        _, result, text = self.call(raw, "list_project_branches", {})
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        names = {row["name"] for row in payload["branches"]}
+        self.assertEqual(names, {"main", "feature/COL-2"})
+        bound = {row["name"]: row["stories"] for row in payload["branches"]}
+        self.assertEqual(bound["feature/COL-2"], ["COL-2"])
+
+    def test_create_story_with_existing_branch(self):
+        _, raw = self.issue(self.owner, ["story:read", "story:write"])
+        _, result, text = self.call(
+            raw,
+            "create_story",
+            {
+                "title": "走主线",
+                "project_id": self.project.id,
+                "branch_decision": "existing",
+                "branch_name": "main",
+                "idempotency_key": "branch-2",
+            },
+        )
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        self.assertEqual(payload["story"]["branch_name"], "main")
+        self.assertEqual(payload["story"]["base_branch"], "main")
+
+    def test_create_story_rejects_unknown_existing_branch(self):
+        _, raw = self.issue(self.owner, ["story:read", "story:write"])
+        _, result, text = self.call(
+            raw,
+            "create_story",
+            {
+                "title": "错分支",
+                "project_id": self.project.id,
+                "branch_decision": "existing",
+                "branch_name": "feature/not-exist",
+                "idempotency_key": "branch-3",
+            },
+        )
+        self.assertTrue(result.get("isError"))
+        self.assertEqual(json.loads(text)["error"]["code"], "BRANCH_NOT_FOUND")
+
+    def test_new_branch_must_be_created_first(self):
+        _, raw = self.issue(self.owner, ["story:read", "story:write"])
+        _, result, text = self.call(
+            raw,
+            "create_story",
+            {
+                "title": "还没建分支",
+                "project_id": self.project.id,
+                "branch_decision": "new",
+                "branch_name": "feature/COL-9",
+                "idempotency_key": "branch-4",
+            },
+        )
+        self.assertTrue(result.get("isError"))
+        self.assertEqual(json.loads(text)["error"]["code"], "BRANCH_NOT_CREATED")
+
+    def test_none_decision_clears_branch(self):
+        _, raw = self.issue(self.owner, ["story:read", "story:write"])
+        _, result, text = self.call(
+            raw,
+            "create_story",
+            {
+                "title": "不绑分支",
+                "project_id": self.project.id,
+                "branch_decision": "none",
+                "branch_name": "feature/ignored",
+                "idempotency_key": "branch-5",
+            },
+        )
+        self.assertFalse(result.get("isError"), text)
+        self.assertEqual(json.loads(text)["story"]["branch_name"], "")
+
+    def test_description_defaults_to_markdown(self):
+        _, raw = self.issue(self.owner, ["story:read", "story:write"])
+        markdown = "## 背景\n\n- 支持 **Markdown**\n- 保留 `代码`"
+        _, result, text = self.call(
+            raw,
+            "create_story",
+            {
+                "title": "Markdown 说明",
+                "description": markdown,
+                "idempotency_key": "format-1",
+            },
+        )
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        self.assertEqual(payload["story"]["description_format"], "markdown")
+        self.assertEqual(payload["story"]["description"], markdown)
+
+    def test_create_story_branch_requires_manager(self):
+        _, raw = self.issue(self.member, ["story:read", "story:write"])
+        _, result, text = self.call(
+            raw,
+            "create_story_branch",
+            {"project_id": self.project.id, "branch_name": "feature/COL-7"},
+        )
+        self.assertTrue(result.get("isError"))
+        self.assertEqual(json.loads(text)["error"]["code"], "ROLE_NOT_ALLOWED")
+
+    @patch("apps.mcp.tools.story.git_ops.create_remote_branch")
+    def test_create_story_branch_registers_branch(self, create_remote):
+        create_remote.return_value = {
+            "name": "feature/COL-8",
+            "base_branch": "main",
+            "head_sha": "b" * 40,
+            "created": True,
+        }
+        _, raw = self.issue(self.owner, ["story:read", "story:write"])
+        _, result, text = self.call(
+            raw,
+            "create_story_branch",
+            {"project_id": self.project.id, "branch_name": "feature/COL-8"},
+        )
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        self.assertTrue(payload["branch"]["created"])
+        self.assertEqual(
+            payload["next"]["arguments"]["branch_decision"], "new"
+        )
+        self.assertEqual(
+            payload["next"]["arguments"]["branch_name"], "feature/COL-8"
+        )
+        self.assertTrue(
+            CodeBranch.objects.filter(
+                project=self.project, name="feature/COL-8"
+            ).exists()
+        )
 
 
 class TeamApiTests(McpBaseTest):
