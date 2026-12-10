@@ -4,6 +4,9 @@
 同一 sha 重复同步不会产生重复记录，落库以 (项目, 分支, sha) 去重。
 """
 
+import logging
+import threading
+
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -13,6 +16,8 @@ from apps.common.exceptions import ApiError
 from apps.stories.commit_title import parse_story_no
 from apps.stories.models import BranchCommit, Project, Story
 from apps.stories.services import build_repo_links
+
+logger = logging.getLogger(__name__)
 
 
 def resolve_story(project, title):
@@ -226,6 +231,40 @@ def run_pending_tasks(limit=20):
         task.finished_at = timezone.now()
         task.save(update_fields=["status", "last_error", "finished_at", "updated_at"])
     return len(tasks)
+
+
+def _run_project_sync(project_id, source):
+    from django.db import close_old_connections
+
+    close_old_connections()
+    try:
+        project = Project.objects.filter(id=project_id).first()
+        if project is not None:
+            sync_project(project, source=source)
+    except Exception:  # noqa: BLE001 - 后台同步失败不能影响验收结果
+        logger.exception(
+            "后台同步失败：project=%s source=%s", project_id, source
+        )
+    finally:
+        close_old_connections()
+
+
+def schedule_project_sync(project_id, source="accept"):
+    """验收/发布后异步同步整个项目。
+
+    同步要拉远端并重算多个分支，不能塞进验收请求的数据库事务；这里用 daemon
+    线程在提交后补一次，即使部署环境没跑 code_sync_worker 也能生效。
+    """
+    if not project_id:
+        return None
+    thread = threading.Thread(
+        target=_run_project_sync,
+        args=(project_id, source),
+        name=f"collab-sync-{project_id}",
+        daemon=True,
+    )
+    thread.start()
+    return thread
 
 
 def queue_calibration(projects=None):

@@ -149,6 +149,19 @@ def perform_transition(story, user, role, action, version, remark):
 
             enqueue_first_review(change_set)
     notify_status_change(story, user, from_status, to_status)
+    if (
+        to_status in (Story.STATUS_ACCEPTED, Story.STATUS_RELEASED)
+        and story.project_id
+    ):
+        # 验收/发布后同步整个项目（尤其 main 的最新 commit），
+        # 避免页面与部署预检还拿着旧 head；放到事务提交后异步做，不拖慢流转
+        from apps.code.sync_service import schedule_project_sync
+
+        transaction.on_commit(
+            lambda project_id=story.project_id: schedule_project_sync(
+                project_id, source="accept"
+            )
+        )
     return story, from_status, to_status
 
 
