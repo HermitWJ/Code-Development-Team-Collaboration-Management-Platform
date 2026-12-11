@@ -1,12 +1,19 @@
 import re
 
 import bleach
+from django.db.models import Count, Q
 from rest_framework import serializers
 
 from apps.common.exceptions import ApiError
 from apps.common.validators import BRANCH_PATTERN, is_safe_clone_source
 from apps.stories.commit_title import STORY_TYPES, STORY_TYPE_VALUES, build_commit_title
-from apps.stories.models import BranchCommit, Project, Story, StoryTransition
+from apps.stories.models import (
+    BranchCommit,
+    Iteration,
+    Project,
+    Story,
+    StoryTransition,
+)
 from apps.stories.state_machine import available_actions
 from apps.teams.models import TeamMember
 from apps.teams.serializers import user_brief, validate_repo_url
@@ -14,6 +21,10 @@ from apps.teams.serializers import user_brief, validate_repo_url
 PRIORITY_VALUES = [value for value, _ in Story.PRIORITY_CHOICES]
 STORY_TYPE_LABELS = dict(STORY_TYPES)
 STATUS_LABELS = dict(Story.STATUS_CHOICES)
+CATEGORY_LABELS = dict(Story.CATEGORY_CHOICES)
+CATEGORY_VALUES = [value for value, _ in Story.CATEGORY_CHOICES]
+# 迭代进度口径：验收通过与已发布都算「已完成」
+DONE_STATUSES = (Story.STATUS_ACCEPTED, Story.STATUS_RELEASED)
 DESCRIPTION_FORMATS = ["html", "markdown"]
 PROJECT_SLUG_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$")
 
@@ -302,12 +313,38 @@ class _ProjectBranchMixin:
         return branch
 
 
+class _CategoryMixin:
+    def validate_category(self, value):
+        if value not in CATEGORY_VALUES:
+            raise ApiError(400, "INVALID_CATEGORY", "不支持的单据分类")
+        return value
+
+
+class _IterationMixin:
+    def validate_iteration_id(self, value):
+        if value is None:
+            return None
+        team_id = self.context.get("team_id")
+        if not Iteration.objects.filter(id=value, team_id=team_id).exists():
+            raise ApiError(400, "INVALID_PARAM", "迭代不属于当前团队")
+        return value
+
+
 class StoryCreateSerializer(
-    _AssigneeMixin, _TypeMixin, _ProjectBranchMixin, serializers.Serializer
+    _AssigneeMixin,
+    _TypeMixin,
+    _ProjectBranchMixin,
+    _CategoryMixin,
+    _IterationMixin,
+    serializers.Serializer,
 ):
     """字段白名单：单号、状态、版本、团队归属一律不接受客户端传入。"""
 
     type = serializers.CharField(max_length=16)
+    category = serializers.ChoiceField(
+        choices=CATEGORY_VALUES, required=False, default=Story.CATEGORY_STORY
+    )
+    iteration_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     title = serializers.CharField(max_length=200, trim_whitespace=True)
     description = serializers.CharField(
         required=False, allow_blank=True, default="", trim_whitespace=False
@@ -335,6 +372,9 @@ class StoryCreateSerializer(
         fmt = attrs.get("description_format") or "html"
         if "description" in attrs:
             attrs["description"] = sanitize_description(attrs["description"], fmt)
+        # 缺陷单固定 fix，避免前端再提供一份 feat/fix 选择
+        if attrs.get("category") == Story.CATEGORY_BUG:
+            attrs["type"] = "fix"
         return attrs
 
     def validate_acceptance_criteria(self, value):
@@ -342,10 +382,17 @@ class StoryCreateSerializer(
 
 
 class StoryUpdateSerializer(
-    _AssigneeMixin, _TypeMixin, _ProjectBranchMixin, serializers.Serializer
+    _AssigneeMixin,
+    _TypeMixin,
+    _ProjectBranchMixin,
+    _CategoryMixin,
+    _IterationMixin,
+    serializers.Serializer,
 ):
     version = serializers.IntegerField(min_value=1)
     type = serializers.CharField(max_length=16, required=False)
+    category = serializers.ChoiceField(choices=CATEGORY_VALUES, required=False)
+    iteration_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     title = serializers.CharField(max_length=200, required=False, trim_whitespace=True)
     description = serializers.CharField(
         required=False, allow_blank=True, trim_whitespace=False
@@ -384,6 +431,12 @@ class StoryUpdateSerializer(
             )
         if "description" in attrs:
             attrs["description"] = sanitize_description(attrs["description"], fmt)
+        # 分类一旦切到缺陷，类型必须跟着变成 fix；切回需求时不允许继续带 fix
+        if "category" in attrs:
+            if attrs["category"] == Story.CATEGORY_BUG:
+                attrs["type"] = "fix"
+            elif attrs.get("type") == "fix":
+                attrs["type"] = "feat"
         return attrs
 
     def validate_acceptance_criteria(self, value):
@@ -406,6 +459,8 @@ class StorySerializer(serializers.ModelSerializer):
     status_label = serializers.CharField(source="get_status_display", read_only=True)
     priority_label = serializers.CharField(source="get_priority_display", read_only=True)
     type_label = serializers.SerializerMethodField()
+    category_label = serializers.SerializerMethodField()
+    iteration = serializers.SerializerMethodField()
     project = serializers.SerializerMethodField()
 
     class Meta:
@@ -416,6 +471,9 @@ class StorySerializer(serializers.ModelSerializer):
             "no_seq",
             "type",
             "type_label",
+            "category",
+            "category_label",
+            "iteration",
             "title",
             "description",
             "description_format",
@@ -447,6 +505,21 @@ class StorySerializer(serializers.ModelSerializer):
 
     def get_type_label(self, obj):
         return STORY_TYPE_LABELS.get(obj.type, obj.type)
+
+    def get_category_label(self, obj):
+        return CATEGORY_LABELS.get(obj.category, obj.category)
+
+    def get_iteration(self, obj):
+        if not obj.iteration_id:
+            return None
+        iteration = obj.iteration
+        return {
+            "id": iteration.id,
+            "name": iteration.name,
+            "start_date": iteration.start_date,
+            "end_date": iteration.end_date,
+            "status": iteration.effective_status,
+        }
 
     def get_project(self, obj):
         if not obj.project_id:
@@ -493,3 +566,109 @@ class StoryTransitionSerializer(serializers.ModelSerializer):
 
     def get_to_status_label(self, obj):
         return STATUS_LABELS.get(obj.to_status, obj.to_status)
+
+
+class IterationSerializer(serializers.ModelSerializer):
+    """迭代卡片：列表和看板左侧都直接吃这份聚合结果，前端不再自己算进度。"""
+
+    status = serializers.SerializerMethodField()
+    status_label = serializers.SerializerMethodField()
+    counts = serializers.SerializerMethodField()
+    creator = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Iteration
+        fields = [
+            "id",
+            "name",
+            "start_date",
+            "end_date",
+            "status",
+            "status_label",
+            "goal",
+            "counts",
+            "creator",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_status(self, obj):
+        return obj.effective_status
+
+    def get_status_label(self, obj):
+        return Iteration.STATUS_LABELS.get(obj.effective_status, obj.effective_status)
+
+    def get_creator(self, obj):
+        return user_brief(obj.creator)
+
+    def get_counts(self, obj):
+        agg = Story.objects.filter(iteration=obj, is_deleted=False).aggregate(
+            total=Count("id"),
+            done=Count("id", filter=Q(status__in=DONE_STATUSES)),
+            story_total=Count("id", filter=Q(category=Story.CATEGORY_STORY)),
+            story_done=Count(
+                "id",
+                filter=Q(category=Story.CATEGORY_STORY, status__in=DONE_STATUSES),
+            ),
+            bug_total=Count("id", filter=Q(category=Story.CATEGORY_BUG)),
+            bug_done=Count(
+                "id",
+                filter=Q(category=Story.CATEGORY_BUG, status__in=DONE_STATUSES),
+            ),
+        )
+        total = agg["total"] or 0
+        done = agg["done"] or 0
+        return {
+            "total": total,
+            "done": done,
+            "percent": round(done * 100 / total) if total else 0,
+            "story": {
+                "total": agg["story_total"] or 0,
+                "done": agg["story_done"] or 0,
+            },
+            "bug": {
+                "total": agg["bug_total"] or 0,
+                "done": agg["bug_done"] or 0,
+            },
+        }
+
+
+class IterationCreateSerializer(serializers.Serializer):
+    # 名称留空时用日期区间生成，保证左侧卡片标题稳定可读
+    name = serializers.CharField(
+        max_length=64, required=False, allow_blank=True, default=""
+    )
+    start_date = serializers.DateField()
+    end_date = serializers.DateField()
+    goal = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, default=""
+    )
+
+    def validate(self, attrs):
+        if attrs["end_date"] < attrs["start_date"]:
+            raise serializers.ValidationError("迭代结束日期不能早于开始日期")
+        name = (attrs.get("name") or "").strip()
+        if not name:
+            name = f"{attrs['start_date']:%Y%m%d}-{attrs['end_date']:%Y%m%d}"
+        attrs["name"] = name
+        return attrs
+
+
+class IterationUpdateSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=64, required=False)
+    start_date = serializers.DateField(required=False)
+    end_date = serializers.DateField(required=False)
+    status = serializers.ChoiceField(
+        choices=[value for value, _ in Iteration.STATUS_CHOICES], required=False
+    )
+    goal = serializers.CharField(
+        max_length=200, required=False, allow_blank=True
+    )
+
+    def validate(self, attrs):
+        current = self.context.get("iteration")
+        start = attrs.get("start_date") or (current.start_date if current else None)
+        end = attrs.get("end_date") or (current.end_date if current else None)
+        if start and end and end < start:
+            raise serializers.ValidationError("迭代结束日期不能早于开始日期")
+        return attrs

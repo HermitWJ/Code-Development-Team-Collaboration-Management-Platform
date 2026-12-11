@@ -9,7 +9,7 @@ const teamId = computed(() => Number(route.params.teamId) || 0)
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 智能能力 / 平台助手</nav>
         <h1 class="display">平台助手</h1>
@@ -29,7 +29,7 @@ const teamId = computed(() => Number(route.params.teamId) || 0)
     </div>
     <div class="page__rule"></div>
 
-    <div class="assistant-grid">
+    <div class="assistant-grid" data-tour="assistant-panel">
       <article class="box">
         <div class="u-label u-mono">scope 01</div>
         <h2 class="box__title">能回答什么</h2>

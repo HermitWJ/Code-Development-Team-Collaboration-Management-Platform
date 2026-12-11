@@ -6,9 +6,9 @@ export default [
 
   { key: 'projects', title: '项目管理', path: 'projects', group: '项目管理', enabled: true },
 
+  { key: 'iteration', title: '迭代', path: 'iterations', group: '项目管理', enabled: true },
   { key: 'story', title: '需求单', path: 'stories', group: '项目管理', enabled: true },
-  { key: 'iteration', title: '迭代', path: 'iterations', group: '项目管理', enabled: false },
-  { key: 'bug', title: '缺陷', path: 'bugs', group: '项目管理', enabled: false },
+  { key: 'bug', title: '缺陷', path: 'bugs', group: '项目管理', enabled: true },
 
   { key: 'branch', title: '需求单分支', path: 'code/branches', group: '代码工程', enabled: true },
   { key: 'commit', title: '代码提交', path: 'code/commits', group: '代码工程', enabled: true },

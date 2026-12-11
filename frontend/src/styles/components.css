@@ -469,6 +469,29 @@
   letter-spacing: 0;
 }
 
+/* 单据分类标签：迭代页标题前的 story / bug 圆角方块 */
+.kind-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 44px;
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 44%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent-strong);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 16px;
+  letter-spacing: 0.04em;
+}
+.kind-box[data-kind="bug"] {
+  border-color: color-mix(in srgb, var(--signal-warn) 54%, transparent);
+  background: color-mix(in srgb, var(--signal-warn) 14%, transparent);
+  color: var(--signal-warn);
+}
+
 /* ---------- 状态进度：列表迷你进度条 ---------- */
 .progress-mini {
   display: flex;
@@ -1220,4 +1243,20 @@
     transform: scale(0.3);
     opacity: 0;
   }
+}
+
+/* ---------- 页面骨架收紧：所有业务页统一 32px 顶部留白与 1px 结构线 ----------
+   页面自己的 scoped 样式优先，这里只兜住历史页面的 48/64 大留白与渐变大横线，
+   让「迭代 / 需求 / 缺陷 / 代码 / 交付」保持同一套轻量骨架。 */
+.shell__content .page {
+  padding-top: var(--space-8) !important;
+  padding-bottom: var(--space-12) !important;
+}
+.shell__content .page__head {
+  padding-bottom: var(--space-6) !important;
+}
+.shell__content .page__rule {
+  height: 1px !important;
+  background: var(--line-hair) !important;
+  margin-bottom: var(--space-4) !important;
 }

@@ -6,7 +6,7 @@
 """
 import hashlib
 import os
-from datetime import timedelta
+from datetime import date, timedelta
 
 import django
 
@@ -18,7 +18,7 @@ from django.db import transaction  # noqa: E402
 from django.utils import timezone  # noqa: E402
 
 from apps.delivery.models import DeployServer, Deployment, Pipeline  # noqa: E402
-from apps.stories.models import Project, Story, StoryTransition  # noqa: E402
+from apps.stories.models import Iteration, Project, Story, StoryTransition  # noqa: E402
 from apps.stories.services import import_commits  # noqa: E402
 from apps.teams.models import Team, TeamCounter, TeamMember  # noqa: E402
 
@@ -54,6 +54,24 @@ STORIES = [
      "目标库已统一 8.0，不再需要兼容分支。"),
     (1023, "chore", "统一本地开发环境变量模板", "suspended", "low", "zhangsan", "zhangsan",
      "等部署方案确定后再统一模板，避免反复改。"),
+]
+
+# 迭代演示：当前迭代覆盖需求单与缺陷单，上一迭代用于展示已结束状态
+ITERATIONS = [
+    {
+        "name": "20261207-20261211",
+        "start_date": date(2026, 12, 7),
+        "end_date": date(2026, 12, 11),
+        "status": Iteration.STATUS_ACTIVE,
+        "goal": "冲刺交付：迭代看板、缺陷模块与验收标准展示",
+    },
+    {
+        "name": "20261130-20261204",
+        "start_date": date(2026, 11, 30),
+        "end_date": date(2026, 12, 4),
+        "status": Iteration.STATUS_CLOSED,
+        "goal": "上一迭代：评审门禁与部署联动",
+    },
 ]
 
 # 交付部署演示：三条流水线覆盖「生产前端 / 生产后端 / 预发后端」
@@ -460,6 +478,54 @@ def ensure_codebase_demo(team, users):
     return linked
 
 
+def ensure_iteration_demo(team, users):
+    """幂等补齐迭代与缺陷演示：当前迭代 5 条（含 1 条缺陷），上一迭代 3 条。"""
+    iterations = []
+    for item in ITERATIONS:
+        iteration, _ = Iteration.objects.get_or_create(
+            team=team,
+            name=item["name"],
+            defaults={
+                "start_date": item["start_date"],
+                "end_date": item["end_date"],
+                "status": item["status"],
+                "goal": item["goal"],
+                "creator": users["zhangsan"],
+            },
+        )
+        iterations.append(iteration)
+
+    rows = list(
+        Story.objects.filter(team=team, is_deleted=False).order_by("no_seq")
+    )
+    fallback_project = Project.objects.filter(team=team, slug="STAR-WEB").first()
+    changed = 0
+    for index, story in enumerate(rows):
+        target = iterations[0] if index >= 3 else iterations[1]
+        updates = []
+        if story.iteration_id != target.id:
+            story.iteration = target
+            updates.append("iteration")
+        # 演示「缺陷模块与需求单同构」：历史 fix 类型单据归到缺陷分类
+        if story.type == "fix" and story.category != Story.CATEGORY_BUG:
+            story.category = Story.CATEGORY_BUG
+            updates.append("category")
+        # 已取消单据不参与分支演示，可能没有项目；给缺陷补一个项目，缺陷页才有内容
+        if story.category == Story.CATEGORY_BUG and not story.project_id and fallback_project:
+            story.project = fallback_project
+            updates.append("project")
+        if not story.acceptance_criteria:
+            story.acceptance_criteria = [
+                {"text": f"{story.title}的主路径可用，空数据与异常输入有明确提示"},
+                {"text": "相关页面在预发环境完成回归，无阻断问题"},
+            ]
+            updates.append("acceptance_criteria")
+        if updates:
+            story.save(update_fields=updates + ["updated_at"])
+            changed += 1
+    return changed, len(iterations)
+
+
 @transaction.atomic
 def run():
     User = get_user_model()
@@ -556,6 +622,13 @@ def run():
     linked = ensure_codebase_demo(team, users)
     if linked:
         print(f"代码工程演示数据就绪：{len(PROJECTS)} 个项目，{linked} 条需求绑定分支与 commit")
+
+    iteration_changed, iteration_count = ensure_iteration_demo(team, users)
+    if iteration_changed:
+        print(
+            f"迭代演示数据就绪：{iteration_count} 个迭代，"
+            f"{iteration_changed} 条需求/缺陷归入迭代"
+        )
 
     deployments = ensure_delivery_demo(team, users)
     if deployments:

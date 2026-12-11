@@ -6,6 +6,7 @@ import { storyApi } from '../api/story'
 const DEFAULT_FILTERS = {
   status: '',
   type: '',
+  category: '',
   assignee_id: '',
   priority: '',
   keyword: '',

@@ -3,16 +3,17 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { codeApi } from '../../../api/code'
+import { iterationApi } from '../../../api/iteration'
 import { reviewApi } from '../../../api/review'
 import { storyApi } from '../../../api/story'
 import {
   PRIORITY_LABELS,
+  REQUIREMENT_TYPES,
   REVIEW_STATUS_LABELS,
   REVIEW_STATUS_TONES,
   STATUS_GLYPHS,
   STATUS_LABELS,
   STATUS_TONES,
-  STORY_TYPES,
   formatTime,
 } from '../../../config/constants'
 import { useReviewInboxStore } from '../../../stores/review'
@@ -37,11 +38,21 @@ const reviewInbox = useReviewInboxStore()
 
 const detail = computed(() => story.detail)
 const branchSummary = computed(() => detail.value?.branch_summary || null)
+const isBugDetail = computed(() => detail.value?.category === 'bug')
+const editTypeOptions = computed(() => {
+  if (isBugDetail.value) return []
+  // 历史 fix 需求仍允许保留原类型，避免编辑时被静默改成 feat
+  if (detail.value?.type === 'fix') {
+    return [...REQUIREMENT_TYPES, { value: 'fix', label: 'fix · 缺陷修复（历史）' }]
+  }
+  return REQUIREMENT_TYPES
+})
 const editing = ref(false)
 const saving = ref(false)
 const editError = ref('')
 const editForm = ref({})
 const projects = ref([])
+const iterations = ref([])
 
 const members = computed(() => team.members.map((row) => row.user))
 const transitions = computed(() => (detail.value?.transitions || []).slice().reverse())
@@ -59,9 +70,15 @@ const reviewBusy = ref(false)
 async function loadProjects() {
   if (!props.teamId) return
   try {
-    projects.value = await codeApi.projects(props.teamId)
+    const [projectRows, iterationRows] = await Promise.all([
+      codeApi.projects(props.teamId),
+      iterationApi.list(props.teamId),
+    ])
+    projects.value = projectRows
+    iterations.value = iterationRows
   } catch {
     projects.value = []
+    iterations.value = []
   }
 }
 
@@ -79,7 +96,7 @@ watch(
 function startEdit() {
   editError.value = ''
   editForm.value = {
-    type: detail.value.type,
+    type: detail.value.category === 'bug' ? 'fix' : detail.value.type,
     title: detail.value.title,
     description: detail.value.description || '',
     description_format: detail.value.description_format || 'html',
@@ -87,6 +104,7 @@ function startEdit() {
     priority: detail.value.priority,
     project_id: detail.value.project?.id || '',
     branch_name: detail.value.branch_name || '',
+    iteration_id: detail.value.iteration?.id || '',
     acceptance: (detail.value.acceptance_criteria || []).map((item) =>
       typeof item === 'string' ? item : item.text || ''
     ),
@@ -104,7 +122,7 @@ async function saveEdit() {
   try {
     const updated = await storyApi.update(props.teamId, detail.value.id, {
       version: detail.value.version,
-      type: editForm.value.type,
+      type: isBugDetail.value ? 'fix' : editForm.value.type,
       title: editForm.value.title.trim(),
       description: editForm.value.description,
       description_format: editForm.value.description_format,
@@ -112,6 +130,7 @@ async function saveEdit() {
       priority: editForm.value.priority,
       project_id: editForm.value.project_id || null,
       branch_name: editForm.value.branch_name.trim(),
+      iteration_id: editForm.value.iteration_id || null,
       acceptance_criteria: editForm.value.acceptance
         .map((text) => text.trim())
         .filter(Boolean)
@@ -222,7 +241,16 @@ function openReview(row) {
       <div class="drawer">
         <div class="drawer__head">
           <div>
-            <div class="drawer__title">{{ detail?.story_no || '—' }}</div>
+            <div class="drawer__title">
+              <span
+                v-if="detail"
+                class="kind-box"
+                :data-kind="detail.category === 'bug' ? 'bug' : 'story'"
+              >
+                {{ detail.category === 'bug' ? 'bug' : 'story' }}
+              </span>
+              {{ detail?.story_no || '—' }}
+            </div>
             <div class="drawer__sub">{{ detail?.title || '读取中' }}</div>
           </div>
           <div class="drawer__head-actions">
@@ -278,7 +306,7 @@ function openReview(row) {
 
             <div v-if="!editing" class="meta-grid">
               <div>
-                <div class="meta-grid__key">需求类型</div>
+                <div class="meta-grid__key">{{ detail.category === 'bug' ? '缺陷类型' : '需求类型' }}</div>
                 <div class="meta-grid__value type-mark">{{ detail.type }}</div>
               </div>
               <div>
@@ -299,6 +327,18 @@ function openReview(row) {
                 <div class="meta-grid__key">所属项目</div>
                 <div class="meta-grid__value">
                   {{ detail.project ? `${detail.project.name} (${detail.project.slug})` : '—' }}
+                </div>
+              </div>
+              <div>
+                <div class="meta-grid__key">迭代</div>
+                <div class="meta-grid__value">
+                  <template v-if="detail.iteration">
+                    <span class="u-mono">{{ detail.iteration.name }}</span>
+                    <span class="u-label iteration-status">
+                      {{ detail.iteration.status === 'active' ? '开启中' : detail.iteration.status === 'planning' ? '未开始' : '已结束' }}
+                    </span>
+                  </template>
+                  <span v-else>未归入迭代</span>
                 </div>
               </div>
               <div>
@@ -350,9 +390,24 @@ function openReview(row) {
 
             <form v-else @submit.prevent="saveEdit">
               <div class="field">
-                <label class="field__label" for="edit-type">需求类型</label>
-                <select id="edit-type" v-model="editForm.type" class="underline-select">
-                  <option v-for="item in STORY_TYPES" :key="item.value" :value="item.value">
+                <label class="field__label" for="edit-type">
+                  {{ isBugDetail ? '缺陷类型' : '需求类型' }}
+                </label>
+                <div v-if="isBugDetail" class="fixed-type">
+                  <span class="type-mark">fix</span>
+                  <span class="u-label">缺陷单固定使用 fix 前缀</span>
+                </div>
+                <select
+                  v-else
+                  id="edit-type"
+                  v-model="editForm.type"
+                  class="underline-select"
+                >
+                  <option
+                    v-for="item in editTypeOptions"
+                    :key="item.value"
+                    :value="item.value"
+                  >
                     {{ item.label }}
                   </option>
                 </select>
@@ -404,6 +459,19 @@ function openReview(row) {
                   <option value="">未指定</option>
                   <option v-for="project in projects" :key="project.id" :value="project.id">
                     {{ project.name }} ({{ project.slug }}) · {{ project.main_branch }}
+                  </option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field__label" for="edit-iteration">迭代</label>
+                <select
+                  id="edit-iteration"
+                  v-model="editForm.iteration_id"
+                  class="underline-select"
+                >
+                  <option value="">不归入迭代</option>
+                  <option v-for="item in iterations" :key="item.id" :value="item.id">
+                    {{ item.name }} · {{ item.status_label }}
                   </option>
                 </select>
               </div>
@@ -656,8 +724,17 @@ function openReview(row) {
   padding: 2px 0;
   font-size: var(--fs-label);
   line-height: 1.7;
+  color: var(--ink);
 }
-.acceptance-list__no { color: var(--ink-3); }
+.acceptance-list__no { color: var(--accent); }
+.iteration-status { margin-left: var(--space-2); }
+.fixed-type {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line-hair);
+}
 .acceptance-list__empty { color: var(--ink-3); font-size: var(--fs-label); }
 .acceptance-edit__row {
   display: flex;

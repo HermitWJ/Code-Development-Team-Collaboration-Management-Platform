@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { authApi } from '../api/auth'
 import { ROLE_LABELS } from '../config/constants'
@@ -8,6 +8,7 @@ import { useNotificationStore } from '../stores/notification'
 import { useReviewInboxStore } from '../stores/review'
 import { useTeamStore } from '../stores/team'
 import { useThemeStore } from '../stores/theme'
+import { useTourStore } from '../stores/tour'
 import { useUserStore } from '../stores/user'
 import NotificationBell from './NotificationBell.vue'
 import ProjectSwitcher from './ProjectSwitcher.vue'
@@ -16,7 +17,13 @@ import TeamSwitcher from './TeamSwitcher.vue'
 const userStore = useUserStore()
 const teamStore = useTeamStore()
 const theme = useThemeStore()
+const tour = useTourStore()
+const route = useRoute()
 const router = useRouter()
+
+function startTour() {
+  tour.start(route.name)
+}
 
 const roleLabel = computed(
   () => ROLE_LABELS[teamStore.myRole] || teamStore.myRole || '—'
@@ -43,11 +50,25 @@ async function logout() {
 <template>
   <header class="top">
     <div class="top__left">
-      <TeamSwitcher />
+      <span class="top__slot" data-tour="team-switcher" data-tour-label="团队切换">
+        <TeamSwitcher />
+      </span>
       <span class="top__sep"></span>
-      <ProjectSwitcher />
+      <span class="top__slot" data-tour="project-switcher" data-tour-label="项目切换">
+        <ProjectSwitcher />
+      </span>
     </div>
     <div class="top__right">
+      <button
+        class="btn btn--quiet btn--sm top__help"
+        type="button"
+        title="页面引导"
+        aria-label="页面引导"
+        data-tour="help-entry"
+        @click="startTour"
+      >
+        ?
+      </button>
       <NotificationBell />
       <button class="top__manage btn btn--quiet btn--sm" @click="openTeamSettings">
         团队设置
@@ -142,6 +163,11 @@ async function logout() {
   gap: var(--space-4);
   min-width: 0;
 }
+.top__slot {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
 .top__right {
   display: flex;
   align-items: center;
@@ -172,6 +198,20 @@ async function logout() {
 .top__theme {
   border: 1px solid var(--line-base);
   min-width: 74px;
+}
+.top__help {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line-base);
+  border-radius: var(--radius-pill);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.top__help:hover {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line-base));
 }
 .top__theme svg {
   width: 14px;

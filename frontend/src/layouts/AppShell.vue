@@ -7,6 +7,7 @@ import RouteProgress from '../components/RouteProgress.vue'
 import SideNav from '../components/SideNav.vue'
 import ToastHost from '../components/ToastHost.vue'
 import TopBar from '../components/TopBar.vue'
+import TourGuide from '../components/TourGuide.vue'
 import { useProjectStore } from '../stores/project'
 import { useTeamStore } from '../stores/team'
 
@@ -54,6 +55,7 @@ watch(
         </router-view>
       </main>
     </div>
+    <TourGuide />
     <ToastHost />
     <ImageLightbox />
   </div>

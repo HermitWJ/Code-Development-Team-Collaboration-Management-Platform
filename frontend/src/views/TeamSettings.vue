@@ -344,7 +344,7 @@ async function copyTeamCode() {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 团队管理 / 团队设置</nav>
         <h1 class="display">团队管理</h1>
@@ -483,7 +483,7 @@ async function copyTeamCode() {
       </section>
     </div>
 
-    <section class="card members">
+    <section class="card members" data-tour="member-table">
       <div class="card__head">
         <h2 class="card__title">03 / 团队成员</h2>
         <span class="u-label">验收负责人负责「待验收」的通过或打回</span>

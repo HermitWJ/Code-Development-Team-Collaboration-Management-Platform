@@ -121,6 +121,10 @@ export const STORY_TYPES = [
   { value: 'chore', label: 'chore · 杂务' },
 ]
 
+// 需求单不再提供 fix：缺陷单固定 fix，提交前缀直接由模块区分
+export const REQUIREMENT_TYPES = STORY_TYPES.filter((item) => item.value !== 'fix')
+export const BUG_TYPE = { value: 'fix', label: 'fix · 缺陷修复' }
+
 /** 把 git@ / .git 形式的仓库地址规整成网页地址，供外链跳转用。 */
 export function repoWebUrl(url) {
   let value = (url || '').trim()

@@ -244,7 +244,7 @@ watch(team.epoch, () => {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 交付部署 / 部署记录</nav>
         <h1 class="display">部署记录</h1>
@@ -333,7 +333,7 @@ watch(team.epoch, () => {
 
     <template v-else>
       <div class="table-wrap">
-        <table class="data-table deploy-table">
+        <table class="data-table deploy-table" data-tour="deploy-table">
           <thead>
             <tr>
               <th style="width: 74px">记录</th>

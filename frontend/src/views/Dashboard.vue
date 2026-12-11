@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { storyApi } from '../api/story'
+import CollapsePanel from '../components/CollapsePanel.vue'
 import CountUp from '../components/CountUp.vue'
 import {
   PRIORITY_LABELS,
@@ -180,7 +181,7 @@ const hoverRow = computed(
 
     <template v-else-if="stats">
       <!-- 团队 KPI -->
-      <div class="kpi-grid">
+      <div class="kpi-grid" data-tour="dashboard-kpis">
         <div v-for="item in kpis" :key="item.key" class="kpi">
           <div class="kpi__label u-label">{{ item.label }}</div>
           <div class="kpi__value u-num" :style="{ color: item.color }">
@@ -189,7 +190,13 @@ const hoverRow = computed(
         </div>
       </div>
 
-      <div class="board__grid">
+      <CollapsePanel
+        title="团队明细图表"
+        subtitle="状态分布 · 近 7 天趋势 · 成员负载 · 优先级"
+        class="board__panel"
+        data-tour="dashboard-detail"
+      >
+        <div class="board__grid">
         <!-- 状态分布 -->
         <section class="card">
           <div class="card__head">
@@ -384,14 +391,16 @@ const hoverRow = computed(
             </span>
           </div>
         </section>
-      </div>
+        </div>
+      </CollapsePanel>
 
       <!-- 个人指标 -->
-      <section class="card mine">
-        <div class="card__head">
-          <h2 class="card__title">05 / 我的指标</h2>
-          <span class="u-label">{{ mine.user.display_name }} · 当前项目内</span>
-        </div>
+      <CollapsePanel
+        title="05 / 我的指标"
+        :subtitle="`${mine.user.display_name} · 当前项目内`"
+        data-tour="dashboard-mine"
+      >
+        <section class="mine mine--panel">
         <div class="mine__kpis">
           <div class="mine__kpi">
             <div class="u-label">我创建</div>
@@ -464,7 +473,8 @@ const hoverRow = computed(
             去需求单列表 →
           </button>
         </div>
-      </section>
+        </section>
+      </CollapsePanel>
     </template>
   </div>
 </template>
@@ -473,14 +483,17 @@ const hoverRow = computed(
 .board {
   max-width: var(--maxw);
   margin: 0 auto;
-  padding: var(--space-12) var(--margin) var(--space-16);
+  padding: var(--space-8) var(--margin) var(--space-12);
 }
 .board__head {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--gutter);
-  padding-bottom: var(--space-8);
+  padding-bottom: var(--space-6);
+}
+.board__panel {
+  margin-bottom: var(--space-4);
 }
 .board__crumb { margin-bottom: var(--space-4); }
 .board__lead { margin-top: var(--space-2); }
@@ -498,13 +511,8 @@ const hoverRow = computed(
 .board__project { font-weight: 600; }
 .board__rule {
   height: 1px;
-  margin-bottom: var(--space-8);
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--accent) 55%, transparent),
-    color-mix(in srgb, var(--accent-blue) 35%, transparent) 38%,
-    var(--line-hair) 78%
-  );
+  margin-bottom: var(--space-6);
+  background: var(--line-hair);
 }
 .kpi-grid {
   display: grid;
@@ -740,6 +748,7 @@ const hoverRow = computed(
   font-size: 11px;
 }
 .mine { margin-top: var(--space-6); }
+.mine--panel { margin-top: 0; }
 .mine__kpis {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

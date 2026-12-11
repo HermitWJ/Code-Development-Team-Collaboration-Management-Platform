@@ -170,7 +170,7 @@ async function submitCreate() {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 代码工程 / 代码评审</nav>
         <h1 class="display">代码评审</h1>
@@ -193,7 +193,7 @@ async function submitCreate() {
       <div><span class="u-label">未解决意见</span><span class="u-num bad">{{ summary.open_comments }}</span></div>
     </div>
 
-    <section class="workbench">
+    <section class="workbench" data-tour="review-inbox">
       <div class="wb">
         <div class="wb__head">
           <div>
@@ -251,7 +251,7 @@ async function submitCreate() {
       </div>
     </section>
 
-    <section class="card">
+    <section class="card" data-tour="review-list">
       <div class="card__head">
         <h2 class="card__title">评审队列</h2>
         <div class="filters">

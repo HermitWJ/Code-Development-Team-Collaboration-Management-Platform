@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 class Project(models.Model):
@@ -39,6 +40,73 @@ class Project(models.Model):
         return f"{self.slug} {self.name}"
 
 
+class Iteration(models.Model):
+    """团队级迭代：用固定日期区间圈定一批需求单与缺陷单。
+
+    状态以日期区间为准实时推导（未开始 / 开启中 / 已结束），
+    只有显式标记为已结束时才保留 closed，避免「过期了还显示开启中」。
+    """
+
+    STATUS_PLANNING = "planning"
+    STATUS_ACTIVE = "active"
+    STATUS_CLOSED = "closed"
+    STATUS_CHOICES = [
+        (STATUS_PLANNING, "未开始"),
+        (STATUS_ACTIVE, "开启中"),
+        (STATUS_CLOSED, "已结束"),
+    ]
+    STATUS_LABELS = dict(STATUS_CHOICES)
+
+    team = models.ForeignKey(
+        "teams.Team", on_delete=models.CASCADE, related_name="iterations"
+    )
+    # 展示名默认取日期区间，例如 20261207-20261211
+    name = models.CharField(max_length=64)
+    start_date = models.DateField()
+    end_date = models.DateField()
+    status = models.CharField(
+        max_length=16, choices=STATUS_CHOICES, default=STATUS_ACTIVE
+    )
+    goal = models.CharField(max_length=200, blank=True, default="")
+    creator = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_iterations",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "iteration"
+        ordering = ["-start_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["team", "name"], name="uk_team_iteration_name"
+            )
+        ]
+        indexes = [
+            models.Index(fields=["team", "start_date"], name="idx_iteration_team_date"),
+        ]
+
+    @property
+    def effective_status(self):
+        """按今天的日期推导状态；显式关闭的迭代不再回弹。"""
+        if self.status == self.STATUS_CLOSED:
+            return self.STATUS_CLOSED
+        today = timezone.localdate()
+        if today < self.start_date:
+            return self.STATUS_PLANNING
+        if today > self.end_date:
+            return self.STATUS_CLOSED
+        return self.STATUS_ACTIVE
+
+    def __str__(self):
+        return f"{self.name} {self.effective_status}"
+
+
+
 class Story(models.Model):
     STATUS_PLANNING = "planning"
     STATUS_DEVELOPING = "developing"
@@ -66,11 +134,30 @@ class Story(models.Model):
         ("urgent", "紧急"),
     ]
 
+    CATEGORY_STORY = "story"
+    CATEGORY_BUG = "bug"
+    CATEGORY_CHOICES = [
+        (CATEGORY_STORY, "需求"),
+        (CATEGORY_BUG, "缺陷"),
+    ]
+
     team = models.ForeignKey(
         "teams.Team", on_delete=models.CASCADE, related_name="stories"
     )
     project = models.ForeignKey(
         "stories.Project",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="stories",
+    )
+    # 需求单与缺陷单共用一张表与状态机：category 决定它出现在哪个模块
+    category = models.CharField(
+        max_length=16, choices=CATEGORY_CHOICES, default=CATEGORY_STORY
+    )
+    # 迭代可选：不为空时才会出现在迭代看板的负责人分组里
+    iteration = models.ForeignKey(
+        "stories.Iteration",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
@@ -137,6 +224,11 @@ class Story(models.Model):
             models.Index(fields=["team", "status"], name="idx_story_team_status"),
             models.Index(fields=["team", "assignee"], name="idx_story_team_assignee"),
             models.Index(fields=["team", "is_deleted"], name="idx_story_team_deleted"),
+            models.Index(
+                fields=["team", "category", "is_deleted"],
+                name="idx_story_team_category",
+            ),
+            models.Index(fields=["iteration"], name="idx_story_iteration"),
         ]
 
     def __str__(self):

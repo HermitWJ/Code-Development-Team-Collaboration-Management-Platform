@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import { getToken } from '../api/http'
 import AppShell from '../layouts/AppShell.vue'
+import Guide from '../views/Guide.vue'
 import Login from '../views/Login.vue'
 import Register from '../views/Register.vue'
 import AssistantHome from '../views/agents/AssistantHome.vue'
@@ -18,11 +19,13 @@ import ReviewList from '../views/code/ReviewList.vue'
 import DeploymentList from '../views/delivery/DeploymentList.vue'
 import EnvironmentList from '../views/delivery/EnvironmentList.vue'
 import PipelineList from '../views/delivery/PipelineList.vue'
+import IterationBoard from '../views/iteration/IterationBoard.vue'
 import StoryManage from '../views/story/StoryManage.vue'
 
 const routes = [
   { path: '/login', name: 'login', component: Login, meta: { public: true } },
   { path: '/register', name: 'register', component: Register, meta: { public: true } },
+  { path: '/guide', name: 'guide', component: Guide, meta: { public: true } },
   {
     path: '/',
     component: AppShell,
@@ -71,6 +74,18 @@ const routes = [
         path: 'teams/:teamId/stories',
         name: 'stories',
         component: StoryManage,
+        meta: { category: 'story' },
+      },
+      {
+        path: 'teams/:teamId/iterations',
+        name: 'iterations',
+        component: IterationBoard,
+      },
+      {
+        path: 'teams/:teamId/bugs',
+        name: 'bugs',
+        component: StoryManage,
+        meta: { category: 'bug' },
       },
       {
         path: 'teams/:teamId/code/branches',

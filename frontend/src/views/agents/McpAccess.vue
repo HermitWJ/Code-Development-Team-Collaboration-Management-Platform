@@ -172,7 +172,7 @@ onMounted(async () => {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 智能能力 / 能力外接</nav>
         <h1 class="display">能力外接</h1>
@@ -187,7 +187,7 @@ onMounted(async () => {
     </div>
     <div class="page__rule"></div>
 
-    <section class="endpoint-grid">
+    <section class="endpoint-grid" data-tour="mcp-catalog">
       <article v-for="row in endpoints" :key="row.key" class="endpoint">
         <header class="endpoint__head">
           <h2 class="endpoint__name">{{ row.name }}</h2>

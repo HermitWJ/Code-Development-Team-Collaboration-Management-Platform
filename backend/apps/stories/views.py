@@ -16,10 +16,13 @@ from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
 from apps.common.pagination import StandardPagination
 from apps.common.permissions import MANAGER_ROLES, IsTeamMember
-from apps.stories.models import BranchCommit, Project, Story, StoryTransition
+from apps.stories.models import BranchCommit, Iteration, Project, Story, StoryTransition
 from apps.stories.serializers import (
     BranchCommitSerializer,
     CommitImportSerializer,
+    IterationCreateSerializer,
+    IterationSerializer,
+    IterationUpdateSerializer,
     ProjectCreateSerializer,
     ProjectSerializer,
     ProjectUpdateSerializer,
@@ -62,9 +65,9 @@ class StoryListCreateView(TeamContextMixin, APIView):
         params = request.query_params
         queryset = Story.objects.filter(
             team_id=team.id, is_deleted=False
-        ).select_related("creator", "assignee", "project")
+        ).select_related("creator", "assignee", "project", "iteration")
 
-        for field in ("status", "type", "priority"):
+        for field in ("status", "type", "priority", "category"):
             value = params.get(field)
             if value:
                 queryset = queryset.filter(**{field: value})
@@ -72,6 +75,8 @@ class StoryListCreateView(TeamContextMixin, APIView):
             queryset = queryset.filter(assignee_id=params["assignee_id"])
         if params.get("project_id"):
             queryset = queryset.filter(project_id=params["project_id"])
+        if params.get("iteration_id"):
+            queryset = queryset.filter(iteration_id=params["iteration_id"])
         keyword = (params.get("keyword") or "").strip()
         if keyword:
             queryset = queryset.filter(
@@ -534,3 +539,135 @@ class BranchSyncView(TeamContextMixin, APIView):
             raise ApiError(400, "INVALID_PARAM", "需求单未绑定开发分支")
         result = sync_branch_commits(story.project, story, branch)
         return Response(result, status=201)
+
+
+def _group_iteration_items(iteration, membership, user):
+    """迭代看板中间栏：按负责人分组，组内需求在前、缺陷在后。
+
+    只做展示层聚合，不改任何业务字段；分组排序按条数倒序，未分配置底。
+    """
+    rows = (
+        Story.objects.filter(iteration=iteration, is_deleted=False)
+        .select_related("creator", "assignee", "project", "iteration")
+        .order_by("category", "-no_seq")
+    )
+    items = StorySerializer(
+        rows,
+        many=True,
+        context={"role": membership.role, "user_id": user.id},
+    ).data
+
+    buckets = {}
+    for item in items:
+        assignee = item.get("assignee")
+        key = assignee["id"] if assignee else 0
+        bucket = buckets.get(key)
+        if bucket is None:
+            bucket = {
+                "assignee": assignee,
+                "items": [],
+                "total": 0,
+                "done": 0,
+                "story": {"total": 0, "done": 0},
+                "bug": {"total": 0, "done": 0},
+            }
+            buckets[key] = bucket
+        bucket["items"].append(item)
+        kind = "bug" if item["category"] == Story.CATEGORY_BUG else "story"
+        bucket[kind]["total"] += 1
+        if item["status"] in (Story.STATUS_ACCEPTED, Story.STATUS_RELEASED):
+            bucket[kind]["done"] += 1
+        bucket["total"] = len(bucket["items"])
+        bucket["done"] = bucket["story"]["done"] + bucket["bug"]["done"]
+
+    groups = list(buckets.values())
+    for group in groups:
+        group["items"].sort(
+            key=lambda row: (
+                0 if row["category"] == Story.CATEGORY_STORY else 1,
+                -row["no_seq"],
+            )
+        )
+    groups.sort(
+        key=lambda group: (
+            group["assignee"] is None,
+            -group["total"],
+            group["assignee"]["username"] if group["assignee"] else "",
+        )
+    )
+    return groups
+
+
+class IterationListCreateView(TeamContextMixin, APIView):
+    """团队迭代列表：左侧竖排卡片直接使用 counts 渲染进度与数量。"""
+
+    permission_classes = [IsAuthenticated, IsTeamMember]
+
+    def get(self, request, team_id):
+        team, _ = self.get_team_context(request)
+        rows = list(
+            Iteration.objects.filter(team=team).select_related("creator")
+        )
+        status = (request.query_params.get("status") or "").strip()
+        if status:
+            rows = [row for row in rows if row.effective_status == status]
+        return Response(IterationSerializer(rows, many=True).data)
+
+    def post(self, request, team_id):
+        team, membership = self.get_team_context(
+            request, required_roles=MANAGER_ROLES
+        )
+        serializer = IterationCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if Iteration.objects.filter(team=team, name=data["name"]).exists():
+            raise ApiError(409, "ITERATION_EXISTS", "同名迭代已存在")
+        iteration = Iteration.objects.create(
+            team=team, creator=request.user, **data
+        )
+        return Response(
+            IterationSerializer(iteration).data, status=201
+        )
+
+
+class IterationDetailView(TeamContextMixin, APIView):
+    """迭代详情：迭代本体 + 按负责人分组的单据列表。"""
+
+    permission_classes = [IsAuthenticated, IsTeamMember]
+
+    def get_iteration(self, team_id, iteration_id):
+        iteration = Iteration.objects.filter(
+            id=iteration_id, team_id=team_id
+        ).first()
+        if iteration is None:
+            raise ApiError(404, "ITERATION_NOT_FOUND", "迭代不存在")
+        return iteration
+
+    def get(self, request, team_id, iteration_id):
+        team, membership = self.get_team_context(request)
+        iteration = self.get_iteration(team.id, iteration_id)
+        payload = dict(IterationSerializer(iteration).data)
+        payload["groups"] = _group_iteration_items(
+            iteration, membership, request.user
+        )
+        return Response(payload)
+
+    def patch(self, request, team_id, iteration_id):
+        team, _ = self.get_team_context(request, required_roles=MANAGER_ROLES)
+        iteration = self.get_iteration(team.id, iteration_id)
+        serializer = IterationUpdateSerializer(
+            data=request.data, context={"iteration": iteration}
+        )
+        serializer.is_valid(raise_exception=True)
+        for field, value in serializer.validated_data.items():
+            setattr(iteration, field, value)
+        iteration.save(
+            update_fields=list(serializer.validated_data.keys()) or None
+        )
+        return Response(IterationSerializer(iteration).data)
+
+    def delete(self, request, team_id, iteration_id):
+        team, _ = self.get_team_context(request, required_roles=MANAGER_ROLES)
+        iteration = self.get_iteration(team.id, iteration_id)
+        iteration.delete()
+        return Response(status=204)

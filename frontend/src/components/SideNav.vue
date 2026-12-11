@@ -5,10 +5,12 @@ import { useRoute } from 'vue-router'
 import menuConfig from '../config/menuConfig'
 import { useReviewInboxStore } from '../stores/review'
 import { useTeamStore } from '../stores/team'
+import { useTourStore } from '../stores/tour'
 
 const route = useRoute()
 const team = useTeamStore()
 const reviewInbox = useReviewInboxStore()
+const tour = useTourStore()
 
 const groups = computed(() => {
   const map = new Map()
@@ -35,10 +37,27 @@ onBeforeUnmount(() => reviewInbox.stop())
 function isActive(item) {
   return item.enabled && route.path.endsWith(`/${item.path}`)
 }
+
+const NAV_TOUR_KEYS = {
+  iteration: 'nav-iteration',
+  story: 'nav-story',
+  bug: 'nav-bug',
+  review: 'nav-review',
+  pipeline: 'nav-pipeline',
+  deploy: 'nav-deploy',
+}
+
+function navTour(key) {
+  return NAV_TOUR_KEYS[key] || null
+}
+
+function startTour() {
+  tour.start(route.name)
+}
 </script>
 
 <template>
-  <aside class="side">
+  <aside class="side" data-tour="side-nav">
     <!-- 平台品牌区：只显示平台名，禁止写当前页名称 -->
     <div class="side__brand">
       <div class="side__brand-row">
@@ -62,6 +81,7 @@ function isActive(item) {
           :to="`/teams/${teamId}/${item.path}`"
           class="side__item"
           :class="{ 'is-active': isActive(item) }"
+          :data-tour="navTour(item.key)"
         >
           <span class="side__mark"></span>
           <span>{{ item.title }}</span>
@@ -79,6 +99,17 @@ function isActive(item) {
           <span class="side__soon">待开放</span>
         </div>
       </template>
+    </div>
+
+    <div class="side__help" data-tour="side-help">
+      <button class="side__help-btn" type="button" @click="startTour">
+        <span class="side__help-dot" aria-hidden="true"></span>
+        新手引导
+      </button>
+      <router-link class="side__help-btn" to="/guide">
+        技术文档
+        <span aria-hidden="true">↗</span>
+      </router-link>
     </div>
 
     <div class="side__foot u-mono">local / engineering console</div>
@@ -248,8 +279,46 @@ function isActive(item) {
   text-align: center;
   box-shadow: 0 4px 12px -6px var(--accent);
 }
-.side__foot {
+.side__help {
   margin-top: auto;
+  padding: var(--space-4) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border-top: 1px solid var(--line-hair);
+}
+.side__help-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+  color: var(--ink-2);
+  font-size: var(--fs-label);
+  text-align: left;
+  transition: border-color var(--t-hover) var(--ease-standard),
+    color var(--t-hover) var(--ease-standard);
+}
+.side__help-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line-hair));
+  color: var(--ink);
+}
+.side__help-btn > span:last-child {
+  margin-left: auto;
+  color: var(--ink-3);
+}
+.side__help-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  box-shadow: 0 0 8px -1px var(--accent);
+}
+.side__foot {
+  margin-top: 0;
   padding: var(--space-6);
   font-size: 11px;
   letter-spacing: 0.04em;
