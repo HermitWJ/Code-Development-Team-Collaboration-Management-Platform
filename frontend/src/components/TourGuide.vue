@@ -13,6 +13,7 @@ const placement = ref('center')
 const tooltipStyle = ref({})
 const arrowStyle = ref({})
 const tooltipRef = ref(null)
+const nextButton = ref(null)
 const arrowClass = ref('tour__arrow--center')
 
 function getTooltipWidth() {
@@ -24,6 +25,7 @@ let retryTimer = null
 let retryCount = 0
 let rafId = 0
 let autoTimer = null
+let previousFocus = null
 
 const PAD = 6
 const GAP = 14
@@ -183,12 +185,69 @@ function openGuide() {
   router.push('/guide')
 }
 
+function isTypingTarget(target) {
+  if (!target) return false
+  const tag = target.tagName
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable === true
+  )
+}
+
+function trapTab(event) {
+  const nodes = tooltipRef.value?.querySelectorAll(
+    'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+  )
+  if (!nodes?.length) return
+  const first = nodes[0]
+  const last = nodes[nodes.length - 1]
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
 function onKeydown(event) {
   if (!tour.active) return
-  if (event.key === 'Escape') tour.skip()
-  if (event.key === 'ArrowRight') goNext()
-  if (event.key === 'ArrowLeft') goPrev()
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    tour.skip()
+    return
+  }
+  if (event.key === 'Tab') {
+    trapTab(event)
+    return
+  }
+  // 输入框里的方向键属于光标移动，不切引导步骤
+  if (isTypingTarget(event.target)) return
+  if (event.key === 'ArrowRight') {
+    event.preventDefault()
+    goNext()
+  }
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault()
+    goPrev()
+  }
 }
+
+watch(
+  () => tour.active,
+  (active) => {
+    if (active) {
+      previousFocus = document.activeElement
+    } else if (previousFocus?.isConnected) {
+      previousFocus.focus?.()
+      previousFocus = null
+    } else {
+      previousFocus = null
+    }
+  }
+)
 
 watch(
   () => [tour.active, tour.index],
@@ -198,7 +257,10 @@ watch(
       return
     }
     retryCount = 0
-    nextTick(() => measure())
+    nextTick(() => {
+      measure()
+      nextButton.value?.focus({ preventScroll: true })
+    })
   },
   { flush: 'post' }
 )
@@ -243,7 +305,13 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="tour.active && tour.current" class="tour" role="dialog" aria-modal="true">
+    <div
+      v-if="tour.active && tour.current"
+      class="tour"
+      role="dialog"
+      aria-modal="true"
+      aria-label="新手引导"
+    >
       <div v-if="!rect" class="tour__shade tour__shade--full"></div>
       <template v-else>
         <div
@@ -337,7 +405,12 @@ onBeforeUnmount(() => {
             >
               上一步
             </button>
-            <button class="btn btn--primary btn--sm" type="button" @click="goNext">
+            <button
+              ref="nextButton"
+              class="btn btn--primary btn--sm"
+              type="button"
+              @click="goNext"
+            >
               {{ tour.isLast ? '完成' : '下一步' }}
             </button>
           </div>

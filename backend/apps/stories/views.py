@@ -4,7 +4,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.files.storage import default_storage
-from django.db.models import Case, IntegerField, Q, Value, When
+from django.db.models import Case, IntegerField, Prefetch, Q, Value, When
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -577,6 +577,8 @@ def _group_iteration_items(iteration, membership, user):
         bucket[kind]["total"] += 1
         if item["status"] in (Story.STATUS_ACCEPTED, Story.STATUS_RELEASED):
             bucket[kind]["done"] += 1
+
+    for bucket in buckets.values():
         bucket["total"] = len(bucket["items"])
         bucket["done"] = bucket["story"]["done"] + bucket["bug"]["done"]
 
@@ -606,7 +608,17 @@ class IterationListCreateView(TeamContextMixin, APIView):
     def get(self, request, team_id):
         team, _ = self.get_team_context(request)
         rows = list(
-            Iteration.objects.filter(team=team).select_related("creator")
+            Iteration.objects.filter(team=team)
+            .select_related("creator")
+            .prefetch_related(
+                Prefetch(
+                    "stories",
+                    queryset=Story.objects.filter(is_deleted=False).only(
+                        "id", "iteration_id", "category", "status"
+                    ),
+                    to_attr="active_stories",
+                )
+            )
         )
         status = (request.query_params.get("status") or "").strip()
         if status:

@@ -1244,19 +1244,3 @@
     opacity: 0;
   }
 }
-
-/* ---------- 页面骨架收紧：所有业务页统一 32px 顶部留白与 1px 结构线 ----------
-   页面自己的 scoped 样式优先，这里只兜住历史页面的 48/64 大留白与渐变大横线，
-   让「迭代 / 需求 / 缺陷 / 代码 / 交付」保持同一套轻量骨架。 */
-.shell__content .page {
-  padding-top: var(--space-8) !important;
-  padding-bottom: var(--space-12) !important;
-}
-.shell__content .page__head {
-  padding-bottom: var(--space-6) !important;
-}
-.shell__content .page__rule {
-  height: 1px !important;
-  background: var(--line-hair) !important;
-  margin-bottom: var(--space-4) !important;
-}

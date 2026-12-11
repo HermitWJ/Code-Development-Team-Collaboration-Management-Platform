@@ -4,7 +4,7 @@
 前者决定历史 Markdown 会不会被当 HTML 渲染，后者决定新旧正文会不会串格式。
 """
 
-from datetime import date
+from datetime import timedelta
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,6 +12,7 @@ from unittest.mock import patch
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.common.exceptions import ApiError
@@ -198,11 +199,12 @@ class IterationBoardTests(TestCase):
         self.project = Project.objects.create(
             team=self.team, name="迭代项目", slug="iter-proj", main_branch="main"
         )
+        today = timezone.localdate()
         self.iteration = Iteration.objects.create(
             team=self.team,
             name="20261207-20261211",
-            start_date=date(2026, 12, 7),
-            end_date=date(2026, 12, 11),
+            start_date=today - timedelta(days=2),
+            end_date=today + timedelta(days=2),
             status=Iteration.STATUS_ACTIVE,
         )
         self.story = Story.objects.create(
@@ -290,3 +292,41 @@ class IterationBoardTests(TestCase):
         self.assertEqual(response.data["category"], "bug")
         self.assertEqual(response.data["type"], "fix")
         self.assertEqual(response.data["commit_title"].split(":")[0], "fix")
+
+    def test_bug_create_without_type_defaults_fix(self):
+        response = self.client.post(
+            f"/api/v1/teams/{self.team.id}/stories/",
+            {"category": Story.CATEGORY_BUG, "title": "不传类型的缺陷"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["type"], "fix")
+
+    def test_update_category_story_resets_legacy_fix(self):
+        response = self.client.patch(
+            f"/api/v1/teams/{self.team.id}/stories/{self.bug.id}/",
+            {"version": self.bug.version, "category": Story.CATEGORY_STORY},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["category"], "story")
+        self.assertEqual(response.data["type"], "feat")
+        self.bug.refresh_from_db()
+        self.assertEqual(self.bug.type, "feat")
+
+    def test_iteration_rename_duplicate_returns_409(self):
+        today = timezone.localdate()
+        Iteration.objects.create(
+            team=self.team,
+            name="20261130-20261204",
+            start_date=today - timedelta(days=9),
+            end_date=today - timedelta(days=5),
+            status=Iteration.STATUS_CLOSED,
+        )
+        response = self.client.patch(
+            f"/api/v1/teams/{self.team.id}/iterations/{self.iteration.id}/",
+            {"name": "20261130-20261204"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual(response.data["code"], "ITERATION_EXISTS")
