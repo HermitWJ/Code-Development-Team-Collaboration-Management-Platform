@@ -4,6 +4,7 @@
 前者决定历史 Markdown 会不会被当 HTML 渲染，后者决定新旧正文会不会串格式。
 """
 
+from datetime import date
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,12 +12,14 @@ from unittest.mock import patch
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from apps.common.exceptions import ApiError
 from apps.stories import services
-from apps.stories.models import Project, Story
+from apps.stories.models import Iteration, Project, Story
 from apps.stories.serializers import StoryUpdateSerializer
 from apps.stories.services import advance_to_pending_accept, perform_transition
+from apps.teams.models import TeamCounter, TeamMember
 from apps.teams.services import create_team
 
 MIGRATION = import_module(
@@ -178,3 +181,112 @@ class DescriptionFormatUpdateTests(TestCase):
         self.assertTrue(serializer.is_valid(), serializer.errors)
         self.assertNotIn("<script", serializer.validated_data["description"])
         self.assertIn("<p>ok</p>", serializer.validated_data["description"])
+
+
+class IterationBoardTests(TestCase):
+    """迭代看板：分类过滤、进度口径与按负责人分组。"""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="iter-owner", password="x")
+        self.member = User.objects.create_user(
+            username="hermit", password="x", first_name="何同学"
+        )
+        self.team = create_team(self.owner, "迭代团队", "IT")
+        TeamMember.objects.create(
+            team=self.team, user=self.member, role=TeamMember.ROLE_MEMBER
+        )
+        self.project = Project.objects.create(
+            team=self.team, name="迭代项目", slug="iter-proj", main_branch="main"
+        )
+        self.iteration = Iteration.objects.create(
+            team=self.team,
+            name="20261207-20261211",
+            start_date=date(2026, 12, 7),
+            end_date=date(2026, 12, 11),
+            status=Iteration.STATUS_ACTIVE,
+        )
+        self.story = Story.objects.create(
+            team=self.team,
+            project=self.project,
+            story_no="IT-1",
+            no_seq=1,
+            type="feat",
+            category=Story.CATEGORY_STORY,
+            iteration=self.iteration,
+            title="迭代看板",
+            creator=self.owner,
+            assignee=self.member,
+            status=Story.STATUS_RELEASED,
+            acceptance_criteria=[{"text": "左侧迭代卡片可点选"}],
+        )
+        self.bug = Story.objects.create(
+            team=self.team,
+            project=self.project,
+            story_no="IT-2",
+            no_seq=2,
+            type="fix",
+            category=Story.CATEGORY_BUG,
+            iteration=self.iteration,
+            title="缺陷卡片",
+            creator=self.owner,
+            assignee=self.member,
+            status=Story.STATUS_DEVELOPING,
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+        # 手工落库的单据不走发号器，这里把计数器对齐到 IT-2，后续 POST 才拿 IT-3
+        counter, _ = TeamCounter.objects.get_or_create(team=self.team)
+        counter.last_no = 2
+        counter.save(update_fields=["last_no"])
+
+    def test_iteration_counts_use_done_over_total(self):
+        response = self.client.get(
+            f"/api/v1/teams/{self.team.id}/iterations/"
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(len(payload), 1)
+        counts = payload[0]["counts"]
+        self.assertEqual(counts["total"], 2)
+        self.assertEqual(counts["done"], 1)
+        self.assertEqual(counts["percent"], 50)
+        self.assertEqual(counts["story"], {"total": 1, "done": 1})
+        self.assertEqual(counts["bug"], {"total": 1, "done": 0})
+        self.assertEqual(payload[0]["status"], "active")
+        self.assertEqual(payload[0]["status_label"], "开启中")
+
+    def test_detail_groups_items_by_assignee_with_story_first(self):
+        response = self.client.get(
+            f"/api/v1/teams/{self.team.id}/iterations/{self.iteration.id}/"
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(len(payload["groups"]), 1)
+        group = payload["groups"][0]
+        self.assertEqual(group["assignee"]["username"], "hermit")
+        self.assertEqual(group["assignee"]["display_name"], "何同学")
+        self.assertEqual([row["category"] for row in group["items"]], ["story", "bug"])
+        self.assertEqual(group["story"], {"total": 1, "done": 1})
+        self.assertEqual(group["bug"], {"total": 1, "done": 0})
+
+    def test_story_list_filters_category(self):
+        response = self.client.get(
+            f"/api/v1/teams/{self.team.id}/stories/",
+            {"category": Story.CATEGORY_BUG},
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(payload["results"][0]["story_no"], "IT-2")
+        self.assertEqual(payload["results"][0]["category"], "bug")
+
+    def test_bug_category_forces_fix_type(self):
+        response = self.client.post(
+            f"/api/v1/teams/{self.team.id}/stories/",
+            {"category": Story.CATEGORY_BUG, "type": "feat", "title": "缺陷固定 fix"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["category"], "bug")
+        self.assertEqual(response.data["type"], "fix")
+        self.assertEqual(response.data["commit_title"].split(":")[0], "fix")

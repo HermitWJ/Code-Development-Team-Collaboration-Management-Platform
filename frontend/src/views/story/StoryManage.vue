@@ -22,12 +22,33 @@ const toast = useToastStore()
 
 const teamId = computed(() => Number(route.params.teamId) || 0)
 const createOpen = ref(false)
+const filterOpen = ref(false)
+// 需求单与缺陷页复用同一套列表/详情，靠路由 meta 区分分类
+const category = computed(() => route.meta.category || 'story')
+const isBug = computed(() => category.value === 'bug')
+const pageTitle = computed(() => (isBug.value ? '缺陷' : '需求单'))
+const itemLabel = computed(() => (isBug.value ? '缺陷单' : '需求单'))
+const activeFilterCount = computed(
+  () =>
+    Object.entries(story.filters).filter(
+      ([key, value]) =>
+        !['ordering', 'project_id', 'category'].includes(key) && value
+    ).length
+)
 
 // 每次加载都把当前项目写进筛选条件；没有项目时用 0，后端返回空而不是全团队数据
 function reload() {
   const projectId = project.currentProjectId || 0
   if (story.filters.project_id !== projectId) {
     story.filters.project_id = projectId
+  }
+  if (story.filters.category !== category.value) {
+    story.filters.category = category.value
+    story.setPage(1)
+  }
+  // 缺陷只有 fix，清掉从需求页带来的类型筛选，避免筛出空列表
+  if (category.value === 'bug' && story.filters.type) {
+    story.filters.type = ''
   }
   story.loadList(teamId.value)
 }
@@ -50,6 +71,7 @@ onMounted(() => {
   if (queryProjectId && project.projects.some((row) => row.id === queryProjectId)) {
     project.switchProject(queryProjectId)
   }
+  filterOpen.value = activeFilterCount.value > 0
   reload()
   openStoryFromQuery()
 })
@@ -121,11 +143,15 @@ async function removeStory(row, el) {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div class="page__title-block">
-        <nav class="page__crumb u-label" aria-label="面包屑">协作平台 / 项目管理 / 需求单</nav>
-        <h1 class="display">需求单</h1>
-        <p class="page__lead u-muted">当前项目下的需求单，找到那一单，看进度，复制提交标题。</p>
+        <nav class="page__crumb u-label" aria-label="面包屑">
+          协作平台 / 项目管理 / {{ pageTitle }}
+        </nav>
+        <h1 class="display">{{ pageTitle }}</h1>
+        <p class="page__lead u-muted">
+          {{ isBug ? '当前项目下的缺陷单，与需求单共用状态流转与评审链路。' : '当前项目下的需求单，找到那一单，看进度，复制提交标题。' }}
+        </p>
       </div>
       <div class="page__meta">
         <div class="page__meta-cell">
@@ -133,7 +159,7 @@ async function removeStory(row, el) {
           <span>{{ project.currentProject?.name || '未选择' }}</span>
         </div>
         <div class="page__meta-cell">
-          <span class="u-label">需求总数</span>
+          <span class="u-label">{{ pageTitle }}总数</span>
           <span class="u-num page__meta-num">{{ story.total }}</span>
         </div>
         <div class="page__meta-cell">
@@ -145,20 +171,47 @@ async function removeStory(row, el) {
     <div class="page__rule"></div>
 
     <div class="page__toolbar">
-      <StoryFilter :team-id="teamId" @change="reload" />
-      <button class="btn btn--primary" @click="createOpen = true">＋ 新建需求单</button>
+      <button
+        class="btn btn--quiet btn--sm filter-toggle"
+        :class="{ 'is-on': filterOpen }"
+        type="button"
+        data-tour="story-filter-toggle"
+        :aria-expanded="filterOpen"
+        @click="filterOpen = !filterOpen"
+      >
+        筛选
+        <span v-if="activeFilterCount" class="filter-toggle__count u-mono">
+          {{ activeFilterCount }}
+        </span>
+        <span class="filter-toggle__chevron" aria-hidden="true">▾</span>
+      </button>
+      <span class="page__toolbar-hint u-label">
+        {{ filterOpen ? '条件已展开，修改后自动刷新' : '按状态、类型、负责人或关键字筛选' }}
+      </span>
+      <button
+        class="btn btn--primary"
+        type="button"
+        data-tour="story-create"
+        @click="createOpen = true"
+      >
+        ＋ 新建{{ itemLabel }}
+      </button>
+    </div>
+    <div v-if="filterOpen" class="filter-tray">
+      <StoryFilter :team-id="teamId" :category="category" @change="reload" />
     </div>
 
     <div v-if="!project.currentProjectId" class="state-block">
       <div class="state-block__title">还没有选择项目</div>
       <div class="state-block__desc">
-        需求单按项目隔离，请先在顶部下拉选择项目，或到「项目管理」创建。
+        {{ pageTitle }}按项目隔离，请先在顶部下拉选择项目，或到「项目管理」创建。
       </div>
     </div>
 
     <StoryTable
       v-else
       :team-id="teamId"
+      :category="category"
       @reload="reload"
       @copy="doCopy"
       @delete="removeStory"
@@ -181,6 +234,7 @@ async function removeStory(row, el) {
     <StoryCreateModal
       v-if="createOpen"
       :team-id="teamId"
+      :category="category"
       @close="createOpen = false"
       @created="onCreated"
     />
@@ -192,14 +246,14 @@ async function removeStory(row, el) {
 .page {
   max-width: var(--maxw);
   margin: 0 auto;
-  padding: var(--space-12) var(--margin) var(--space-16);
+  padding: var(--space-8) var(--margin) var(--space-12);
 }
 .page__head {
   display: grid;
   grid-template-columns: 8fr 4fr;
   gap: var(--gutter);
   align-items: end;
-  padding-bottom: var(--space-8);
+  padding-bottom: var(--space-6);
 }
 .page__crumb {
   margin-bottom: var(--space-4);
@@ -226,15 +280,55 @@ async function removeStory(row, el) {
 }
 .page__rule {
   height: 1px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%);
-  margin-bottom: var(--space-6);
+  background: var(--line-hair);
+  margin-bottom: var(--space-4);
 }
 .page__toolbar {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: var(--space-6);
-  margin-bottom: var(--space-6);
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+.page__toolbar-hint {
+  flex: 1;
+  color: var(--ink-3);
+  letter-spacing: 0.02em;
+}
+.filter-toggle {
+  border: 1px solid var(--line-base);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.filter-toggle.is-on {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line-base));
+  color: var(--ink);
+}
+.filter-toggle__count {
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-strong);
+  font-size: 10px;
+  line-height: 16px;
+}
+.filter-toggle__chevron {
+  font-size: 11px;
+  color: var(--ink-3);
+  transition: transform var(--t-hover) var(--ease-standard);
+}
+.filter-toggle.is-on .filter-toggle__chevron {
+  transform: rotate(180deg);
+}
+.filter-tray {
+  margin-bottom: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-lg);
+  background: var(--card-fill);
+  animation: rise-in 220ms var(--ease-out);
 }
 .page__pager {
   display: flex;
@@ -258,11 +352,11 @@ async function removeStory(row, el) {
     text-align: left;
   }
   .page__toolbar {
-    flex-direction: column;
-    align-items: flex-start;
+    flex-wrap: wrap;
+    align-items: center;
   }
-  .page__toolbar > .btn {
-    align-self: flex-start;
+  .page__toolbar-hint {
+    display: none;
   }
 }
 </style>

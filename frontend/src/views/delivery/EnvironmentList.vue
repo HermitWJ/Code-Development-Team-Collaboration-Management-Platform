@@ -158,7 +158,7 @@ watch(team.epoch, () => {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 交付部署 / 服务器配置</nav>
         <h1 class="display">服务器配置</h1>
@@ -218,7 +218,7 @@ watch(team.epoch, () => {
       </div>
     </div>
 
-    <div v-else class="server-grid">
+    <div v-else class="server-grid" data-tour="server-list">
       <article
         v-for="server in servers"
         :key="server.id"

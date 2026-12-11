@@ -155,7 +155,7 @@ function retry() {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 代码工程 / 需求单分支</nav>
         <h1 class="display">需求单分支</h1>
@@ -195,7 +195,7 @@ function retry() {
     </div>
 
     <template v-else>
-      <section class="card">
+      <section class="card" data-tour="branch-card">
         <div class="card__head">
           <div>
             <h2 class="card__title">按需求单</h2>

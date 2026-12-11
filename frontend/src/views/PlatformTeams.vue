@@ -122,7 +122,7 @@ onMounted(() => {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 平台管理 / 团队管理员密钥</nav>
         <h1 class="display">团队管理员密钥</h1>
@@ -202,7 +202,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="card teams-card">
+    <section class="card teams-card" data-tour="platform-team-list">
       <div class="card__head">
         <h2 class="card__title">02 / 团队与管理员</h2>
         <span class="u-label">管理员唯一：可转给团队内任意成员</span>

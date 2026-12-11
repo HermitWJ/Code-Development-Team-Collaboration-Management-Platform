@@ -1,4 +1,6 @@
 <script setup>
+import { computed } from 'vue'
+
 import {
   PRIORITY_LABELS,
   STATUS_GLYPHS,
@@ -10,12 +12,17 @@ import { useTeamStore } from '../../../stores/team'
 import { useToastStore } from '../../../stores/toast'
 import StoryProgress from './StoryProgress.vue'
 
-const props = defineProps({ teamId: { type: Number, default: 0 } })
+const props = defineProps({
+  teamId: { type: Number, default: 0 },
+  category: { type: String, default: 'story' },
+})
 const emit = defineEmits(['reload', 'copy', 'delete'])
 
 const story = useStoryStore()
 const team = useTeamStore()
 const toast = useToastStore()
+
+const titleLabel = computed(() => (props.category === 'bug' ? '缺陷标题' : '需求标题'))
 
 function remove(row, event) {
   emit('delete', row, event?.currentTarget?.closest('tr') || null)
@@ -52,14 +59,16 @@ async function open(row) {
 
   <!-- 空态：一行说明 + 明确动作，不用插画 -->
   <div v-else-if="story.ready && !story.list.length" class="state-block">
-    <div class="state-block__title">还没有需求单</div>
+    <div class="state-block__title">
+      {{ category === 'bug' ? '还没有缺陷单' : '还没有需求单' }}
+    </div>
     <div class="state-block__desc">
-      这个团队还没有需求单，或当前筛选条件下没有匹配结果。
+      这个团队还没有{{ category === 'bug' ? '缺陷' : '需求' }}单，或当前筛选条件下没有匹配结果。
     </div>
     <button class="btn btn--quiet" @click="emit('reload')">重新加载</button>
   </div>
 
-  <div v-else class="table-wrap">
+  <div v-else class="table-wrap" data-tour="story-table">
     <table class="data-table">
       <colgroup>
         <col style="width: 56px" />
@@ -75,7 +84,7 @@ async function open(row) {
         <tr>
           <th class="num" scope="col">序号</th>
           <th scope="col">单号</th>
-          <th scope="col">需求标题</th>
+          <th scope="col">{{ titleLabel }}</th>
           <th scope="col">类型</th>
           <th scope="col">状态</th>
           <th scope="col">负责人</th>

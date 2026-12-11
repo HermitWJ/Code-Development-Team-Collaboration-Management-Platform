@@ -23,6 +23,11 @@ urlpatterns = [
     path("api/v1/users/search/", UserSearchView.as_view(), name="user-search"),
     # stories 放在 teams 之前，避免子路由被 teams 的前缀吞掉
     path("api/v1/teams/<int:team_id>/stories/", include("apps.stories.urls")),
+    # 迭代：左侧卡片列表 + 按负责人分组的迭代看板
+    path(
+        "api/v1/teams/<int:team_id>/iterations/",
+        include("apps.stories.iteration_urls"),
+    ),
     # 代码工程：项目仓库、commit 记录、分支同步
     path(
         "api/v1/teams/<int:team_id>/code/projects/",

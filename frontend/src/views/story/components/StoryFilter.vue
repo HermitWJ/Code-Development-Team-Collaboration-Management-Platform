@@ -1,25 +1,26 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 
-import { STATUS_OPTIONS } from '../../../config/constants'
+import { REQUIREMENT_TYPES, STATUS_OPTIONS } from '../../../config/constants'
 import { useStoryStore } from '../../../stores/story'
 import { useTeamStore } from '../../../stores/team'
 
-defineProps({ teamId: { type: Number, default: 0 } })
+defineProps({
+  teamId: { type: Number, default: 0 },
+  category: { type: String, default: 'story' },
+})
 const emit = defineEmits(['change'])
 
 const story = useStoryStore()
 const team = useTeamStore()
 
+// 需求筛选不再出现 fix；缺陷页只有 fix，直接隐藏类型筛选
 const TYPE_OPTIONS = [
   { value: '', label: '全部类型' },
-  { value: 'feat', label: 'feat 新功能' },
-  { value: 'fix', label: 'fix 缺陷修复' },
-  { value: 'docs', label: 'docs 文档' },
-  { value: 'refactor', label: 'refactor 重构' },
-  { value: 'perf', label: 'perf 性能' },
-  { value: 'test', label: 'test 测试' },
-  { value: 'chore', label: 'chore 杂务' },
+  ...REQUIREMENT_TYPES.map((item) => ({
+    value: item.value,
+    label: item.label.replace(' · ', ' '),
+  })),
 ]
 const PRIORITY_OPTIONS = [
   { value: '', label: '全部优先级' },
@@ -52,7 +53,8 @@ const employees = computed(() => team.members.map((row) => row.user))
 const activeCount = computed(
   () =>
     Object.entries(story.filters).filter(
-      ([key, value]) => key !== 'ordering' && key !== 'project_id' && value
+      ([key, value]) =>
+        !['ordering', 'project_id', 'category'].includes(key) && value
     ).length
 )
 
@@ -75,7 +77,12 @@ function reset() {
         {{ item.label }}
       </option>
     </select>
-    <select class="filter__control" :value="story.filters.type" @change="update('type', $event)">
+    <select
+      v-if="category !== 'bug'"
+      class="filter__control"
+      :value="story.filters.type"
+      @change="update('type', $event)"
+    >
       <option v-for="item in TYPE_OPTIONS" :key="item.value" :value="item.value">
         {{ item.label }}
       </option>

@@ -201,7 +201,7 @@ watch(team.epoch, () => {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 交付部署 / 流水线</nav>
         <h1 class="display">流水线</h1>
@@ -246,7 +246,7 @@ watch(team.epoch, () => {
     </div>
 
     <div v-else class="board">
-      <aside class="board__list">
+      <aside class="board__list" data-tour="pipeline-list">
         <div class="board__list-head">
           <span class="u-label">全部流水线</span>
           <span class="u-mono">{{ pipelines.length }}</span>

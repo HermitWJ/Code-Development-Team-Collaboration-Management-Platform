@@ -66,14 +66,14 @@ async function submit() {
 
       <h1 class="display login__title">协作平台</h1>
       <p class="login__lead">
-        需求、代码与交付，在同一个工作区里协作。<br />
-        组建团队、管理需求单、跟踪状态进展；分支查看、流水线与部署记录已在导航中留好位置。
+        迭代、需求、代码与交付，在同一个工作区里协作。<br />
+        从迭代看板开始，建需求或缺陷，绑分支、过评审、验收后直接发布。
       </p>
 
       <ul class="login__caps">
-        <li><span class="login__cap-dot" aria-hidden="true"></span>需求流转 · 五态路径</li>
-        <li><span class="login__cap-dot" aria-hidden="true"></span>代码工程 · 提交与评审</li>
-        <li><span class="login__cap-dot" aria-hidden="true"></span>智能体 · 能力编排</li>
+        <li><span class="login__cap-dot" aria-hidden="true"></span>迭代看板 · 需求与缺陷分组</li>
+        <li><span class="login__cap-dot" aria-hidden="true"></span>代码工程 · 提交与评审门禁</li>
+        <li><span class="login__cap-dot" aria-hidden="true"></span>交付部署 · 流水线与回滚</li>
       </ul>
 
       <div class="login__note">
@@ -123,6 +123,10 @@ async function submit() {
         没有账号？
         <RouterLink :to="{ name: 'register' }">用邀请链接或邮箱验证码注册</RouterLink>
       </div>
+
+      <RouterLink class="login__guide" to="/guide">
+        第一次使用？查看新手指南与技术文档 →
+      </RouterLink>
 
       <div class="login__foot u-mono">local / engineering console</div>
     </form>
@@ -321,6 +325,18 @@ async function submit() {
 }
 .login__register a {
   color: var(--accent-blue);
+}
+.login__guide {
+  display: block;
+  margin-top: var(--space-3);
+  text-align: center;
+  font-size: var(--fs-label);
+  color: var(--accent);
+}
+.login__guide:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .login__foot {
   margin-top: var(--space-6);

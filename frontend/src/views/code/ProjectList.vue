@@ -100,7 +100,7 @@ function viewCommits(row) {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 项目管理</nav>
         <h1 class="display">项目管理</h1>
@@ -111,7 +111,12 @@ function viewCommits(row) {
       <div class="page__head-right">
         <span class="u-label">项目数</span>
         <span class="u-num page__count">{{ projects.length }}</span>
-        <button v-if="team.canManage" class="btn btn--primary btn--sm" @click="openCreate">
+        <button
+          v-if="team.canManage"
+          class="btn btn--primary btn--sm"
+          data-tour="project-create"
+          @click="openCreate"
+        >
           ＋ 新建项目
         </button>
       </div>
@@ -131,7 +136,7 @@ function viewCommits(row) {
       </div>
     </div>
 
-    <div v-else class="projects">
+    <div v-else class="projects" data-tour="project-cards">
       <section v-for="row in projects" :key="row.id" class="card project">
         <div class="card__head">
           <div>

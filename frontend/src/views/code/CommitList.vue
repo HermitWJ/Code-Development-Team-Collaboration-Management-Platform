@@ -259,7 +259,7 @@ async function syncFromLocal() {
 
 <template>
   <div class="page">
-    <div class="page__head">
+    <div class="page__head" data-tour="page-head">
       <div>
         <nav class="u-label page__crumb">协作平台 / 代码工程 / 代码提交</nav>
         <h1 class="display">代码提交</h1>
@@ -464,7 +464,7 @@ async function syncFromLocal() {
     </div>
 
     <div v-else class="table-wrap">
-      <table class="data-table commit-table">
+      <table class="data-table commit-table" data-tour="commit-table">
         <thead>
           <tr>
             <th scope="col">SHA</th>

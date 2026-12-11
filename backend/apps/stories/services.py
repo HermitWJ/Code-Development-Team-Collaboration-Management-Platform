@@ -22,8 +22,9 @@ from apps.stories.state_machine import resolve_action
 from apps.teams.models import TeamMember
 
 EDITABLE_FIELDS = {
-    "type", "title", "description", "description_format", "acceptance_criteria",
-    "assignee_id", "priority", "project_id", "branch_name", "base_branch",
+    "type", "category", "iteration_id", "title", "description",
+    "description_format", "acceptance_criteria", "assignee_id", "priority",
+    "project_id", "branch_name", "base_branch",
 }
 DOING_STATUSES = {
     Story.STATUS_DEVELOPING,
@@ -49,6 +50,8 @@ def create_story(team, user, data):
         story_no=story_no,
         no_seq=no_seq,
         type=data["type"],
+        category=data.get("category", Story.CATEGORY_STORY),
+        iteration_id=data.get("iteration_id"),
         title=data["title"],
         description=data.get("description", ""),
         description_format=data.get("description_format", "html"),
