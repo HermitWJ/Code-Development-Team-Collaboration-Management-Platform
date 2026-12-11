@@ -204,20 +204,24 @@ function viewCommits(row) {
 .page {
   max-width: var(--maxw);
   margin: 0 auto;
-  padding: var(--space-12) var(--margin) var(--space-16);
+  padding: var(--space-8) var(--margin) var(--space-12);
 }
 .page__head {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--gutter);
-  padding-bottom: var(--space-8);
+  padding-bottom: var(--space-6);
 }
 .page__crumb { margin-bottom: var(--space-4); }
 .page__lead { margin-top: var(--space-2); }
 .page__head-right { display: flex; align-items: center; gap: var(--space-3); }
 .page__count { font-size: var(--fs-h2); font-weight: 600; }
-.page__rule { height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%, var(--line-hair) 82%); margin-bottom: var(--space-8); }
+.page__rule {
+  height: 1px;
+  background: var(--line-hair);
+  margin-bottom: var(--space-4);
+}
 .projects { display: flex; flex-direction: column; gap: var(--space-4); }
 .card {
   border: 1px solid var(--line-hair);

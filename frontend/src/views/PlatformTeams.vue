@@ -250,27 +250,22 @@ onMounted(() => {
 .page {
   max-width: var(--maxw);
   margin: 0 auto;
-  padding: var(--space-12) var(--margin) var(--space-16);
+  padding: var(--space-8) var(--margin) var(--space-12);
 }
 .page__head {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--gutter);
-  padding-bottom: var(--space-8);
+  padding-bottom: var(--space-6);
 }
 .page__crumb { margin-bottom: var(--space-4); }
 .page__lead { margin-top: var(--space-2); max-width: 70ch; }
 .page__head-right { display: flex; align-items: center; gap: var(--space-3); flex: 0 0 auto; }
 .page__rule {
   height: 1px;
-  margin-bottom: var(--space-8);
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--accent) 52%, transparent),
-    color-mix(in srgb, var(--accent-blue) 30%, transparent) 42%,
-    var(--line-hair) 82%
-  );
+  background: var(--line-hair);
+  margin-bottom: var(--space-4);
 }
 .card {
   padding: var(--space-6);

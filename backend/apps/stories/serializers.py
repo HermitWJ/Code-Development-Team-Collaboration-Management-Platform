@@ -340,7 +340,9 @@ class StoryCreateSerializer(
 ):
     """字段白名单：单号、状态、版本、团队归属一律不接受客户端传入。"""
 
-    type = serializers.CharField(max_length=16)
+    type = serializers.CharField(
+        max_length=16, required=False, default="feat"
+    )
     category = serializers.ChoiceField(
         choices=CATEGORY_VALUES, required=False, default=Story.CATEGORY_STORY
     )
@@ -372,7 +374,8 @@ class StoryCreateSerializer(
         fmt = attrs.get("description_format") or "html"
         if "description" in attrs:
             attrs["description"] = sanitize_description(attrs["description"], fmt)
-        # 缺陷单固定 fix，避免前端再提供一份 feat/fix 选择
+        # 缺陷单固定 fix；需求单不传 type 时保持默认 feat。
+        # 历史 API 仍允许显式传 fix 建需求单，避免破坏既有调用方。
         if attrs.get("category") == Story.CATEGORY_BUG:
             attrs["type"] = "fix"
         return attrs
@@ -431,12 +434,16 @@ class StoryUpdateSerializer(
             )
         if "description" in attrs:
             attrs["description"] = sanitize_description(attrs["description"], fmt)
-        # 分类一旦切到缺陷，类型必须跟着变成 fix；切回需求时不允许继续带 fix
-        if "category" in attrs:
-            if attrs["category"] == Story.CATEGORY_BUG:
-                attrs["type"] = "fix"
-            elif attrs.get("type") == "fix":
-                attrs["type"] = "feat"
+        # 分类一旦切到缺陷，类型必须跟着变成 fix；切回需求时不允许继续带 fix。
+        # 只传 category 时也要回看库里的旧 type，否则历史的 fix 会留在需求单上。
+        category = attrs.get("category", getattr(current, "category", None))
+        current_type = getattr(current, "type", "")
+        if category == Story.CATEGORY_BUG:
+            attrs["type"] = "fix"
+        elif attrs.get("type") == "fix" or (
+            "category" in attrs and current_type == "fix"
+        ):
+            attrs["type"] = "feat"
         return attrs
 
     def validate_acceptance_criteria(self, value):
@@ -602,33 +609,54 @@ class IterationSerializer(serializers.ModelSerializer):
         return user_brief(obj.creator)
 
     def get_counts(self, obj):
-        agg = Story.objects.filter(iteration=obj, is_deleted=False).aggregate(
-            total=Count("id"),
-            done=Count("id", filter=Q(status__in=DONE_STATUSES)),
-            story_total=Count("id", filter=Q(category=Story.CATEGORY_STORY)),
-            story_done=Count(
-                "id",
-                filter=Q(category=Story.CATEGORY_STORY, status__in=DONE_STATUSES),
-            ),
-            bug_total=Count("id", filter=Q(category=Story.CATEGORY_BUG)),
-            bug_done=Count(
-                "id",
-                filter=Q(category=Story.CATEGORY_BUG, status__in=DONE_STATUSES),
-            ),
-        )
-        total = agg["total"] or 0
-        done = agg["done"] or 0
+        # 列表接口会预取 active_stories，避免每个迭代一次 aggregate（N+1）；
+        # 详情接口没有预取时回退到单次聚合。
+        prefetched = getattr(obj, "active_stories", None)
+        if prefetched is not None:
+            total = len(prefetched)
+            done = 0
+            story_total = story_done = bug_total = bug_done = 0
+            for story in prefetched:
+                is_done = story.status in DONE_STATUSES
+                done += int(is_done)
+                if story.category == Story.CATEGORY_BUG:
+                    bug_total += 1
+                    bug_done += int(is_done)
+                else:
+                    story_total += 1
+                    story_done += int(is_done)
+        else:
+            agg = Story.objects.filter(iteration=obj, is_deleted=False).aggregate(
+                total=Count("id"),
+                done=Count("id", filter=Q(status__in=DONE_STATUSES)),
+                story_total=Count("id", filter=Q(category=Story.CATEGORY_STORY)),
+                story_done=Count(
+                    "id",
+                    filter=Q(category=Story.CATEGORY_STORY, status__in=DONE_STATUSES),
+                ),
+                bug_total=Count("id", filter=Q(category=Story.CATEGORY_BUG)),
+                bug_done=Count(
+                    "id",
+                    filter=Q(category=Story.CATEGORY_BUG, status__in=DONE_STATUSES),
+                ),
+            )
+            total = agg["total"] or 0
+            done = agg["done"] or 0
+            story_total = agg["story_total"] or 0
+            story_done = agg["story_done"] or 0
+            bug_total = agg["bug_total"] or 0
+            bug_done = agg["bug_done"] or 0
         return {
             "total": total,
             "done": done,
             "percent": round(done * 100 / total) if total else 0,
             "story": {
-                "total": agg["story_total"] or 0,
-                "done": agg["story_done"] or 0,
+                "total": story_total,
+                "done": story_done,
             },
             "bug": {
-                "total": agg["bug_total"] or 0,
-                "done": agg["bug_done"] or 0,
+                "total": bug_total,
+                "done": bug_done,
             },
         }
 
@@ -671,4 +699,14 @@ class IterationUpdateSerializer(serializers.Serializer):
         end = attrs.get("end_date") or (current.end_date if current else None)
         if start and end and end < start:
             raise serializers.ValidationError("迭代结束日期不能早于开始日期")
+        # 唯一键在数据库上，但提前校验才能稳定返回 409，而不是 500
+        name = attrs.get("name")
+        if current is not None and name:
+            duplicated = (
+                Iteration.objects.filter(team_id=current.team_id, name=name)
+                .exclude(id=current.id)
+                .exists()
+            )
+            if duplicated:
+                raise ApiError(409, "ITERATION_EXISTS", "同名迭代已存在")
         return attrs

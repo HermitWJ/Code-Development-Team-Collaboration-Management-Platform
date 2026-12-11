@@ -6,7 +6,7 @@
 """
 import hashlib
 import os
-from datetime import date, timedelta
+from datetime import timedelta
 
 import django
 
@@ -57,18 +57,25 @@ STORIES = [
 ]
 
 # 迭代演示：当前迭代覆盖需求单与缺陷单，上一迭代用于展示已结束状态
+# 迭代演示：按运行当天所在周生成，避免固定日期过期后状态全部变成「已结束」
+_TODAY = timezone.localdate()
+_MONDAY = _TODAY - timedelta(days=_TODAY.weekday())
+_FRIDAY = _MONDAY + timedelta(days=4)
+_PREV_MONDAY = _MONDAY - timedelta(days=7)
+_PREV_FRIDAY = _FRIDAY - timedelta(days=7)
+
 ITERATIONS = [
     {
-        "name": "20261207-20261211",
-        "start_date": date(2026, 12, 7),
-        "end_date": date(2026, 12, 11),
+        "name": f"{_MONDAY:%Y%m%d}-{_FRIDAY:%Y%m%d}",
+        "start_date": _MONDAY,
+        "end_date": _FRIDAY,
         "status": Iteration.STATUS_ACTIVE,
         "goal": "冲刺交付：迭代看板、缺陷模块与验收标准展示",
     },
     {
-        "name": "20261130-20261204",
-        "start_date": date(2026, 11, 30),
-        "end_date": date(2026, 12, 4),
+        "name": f"{_PREV_MONDAY:%Y%m%d}-{_PREV_FRIDAY:%Y%m%d}",
+        "start_date": _PREV_MONDAY,
+        "end_date": _PREV_FRIDAY,
         "status": Iteration.STATUS_CLOSED,
         "goal": "上一迭代：评审门禁与部署联动",
     },
