@@ -193,6 +193,15 @@ def _preflight(ctx, pipeline, branch):
                     "message": "还不知道分支最新提交，请先同步代码工程",
                 }
             )
+        if head_warning:
+            # 生产不能拿缓存 head 赌一把：刷新失败就阻断，避免发出未评审的提交
+            blockers.append(
+                {
+                    "code": "HEAD_REFRESH_FAILED",
+                    "message": "分支最新提交刷新失败，生产部署已阻断",
+                    "detail": head_warning[:300],
+                }
+            )
     data = {
         "ok": not blockers,
         "production": production,

@@ -464,6 +464,14 @@ def submit_review(change_set, reviewer, role, verdict, summary):
     else:
         change_set.reviewed_at = timezone.now()
     change_set.save(update_fields=["status", "reviewed_at", "updated_at"])
+    if verdict == CodeReview.VERDICT_APPROVE:
+        # 人工通过即关单：取消排队/运行中的 AI 轮次，避免通过后 AICR 继续跑
+        try:
+            from apps.ai_review.service import cancel_for_approval
+
+            cancel_for_approval(change_set)
+        except Exception:  # noqa: BLE001 - 取消失败不能影响人工通过
+            pass
     if change_set.creator_id != reviewer.id:
         notify(
             change_set.creator,

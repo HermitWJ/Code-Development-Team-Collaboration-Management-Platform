@@ -23,7 +23,7 @@ from apps.ai_review import config, orchestrator, providers, schema
 from apps.ai_review.context import build_rules_block
 from apps.ai_review.models import AIReviewRun
 from apps.code import git_ops
-from apps.code.models import ChangeSet, ReviewComment
+from apps.code.models import ChangeSet, CodeReview, ReviewComment
 from apps.common.exceptions import ApiError
 from apps.notifications.events import EVENT_AI_REVIEW_DONE
 from apps.notifications.services import notify
@@ -99,13 +99,18 @@ def incremental_base(change_set):
 
 
 def _cancel_active(change_set, reason):
-    change_set.ai_runs.filter(
+    return change_set.ai_runs.filter(
         status__in=AIReviewRun.ACTIVE_STATUSES
     ).update(
         status=AIReviewRun.STATUS_CANCELLED,
         finished_at=timezone.now(),
         error=reason[:500],
     )
+
+
+def cancel_for_approval(change_set):
+    """人工通过即关单：取消排队/运行中的 AI 轮次，停止继续评审。"""
+    return _cancel_active(change_set, "人工评审已通过，停止 AI 评审")
 
 
 def trigger_review(
@@ -263,6 +268,9 @@ def enqueue_refresh(change_set):
         return None
     if change_set.story.status != Story.STATUS_PENDING_ACCEPT:
         return None
+    # 人工已经下过「通过」：关单后不再自动复评，新增提交由人决定是否重开评审
+    if change_set.reviews.filter(verdict=CodeReview.VERDICT_APPROVE).exists():
+        return None
     if not config_auto_refresh():
         return None
     try:
@@ -384,6 +392,10 @@ def execute_review(run, provider=None):
 
 
 def _fail(run, message):
+    run.refresh_from_db(fields=["status"])
+    if run.status == AIReviewRun.STATUS_CANCELLED:
+        # 人工已通过/任务被取消，不能再把取消态覆盖成失败态
+        return run
     run.status = AIReviewRun.STATUS_FAILED
     run.error = (message or "")[:500]
     run.progress = 100
@@ -444,8 +456,22 @@ def _blame(change_set, issue):
 
 
 def _persist(run, outcome):
-    result = outcome["result"]
+    run.refresh_from_db(fields=["status"])
     change_set = run.change_set
+    change_set.refresh_from_db(fields=["status", "head_sha"])
+    # 人工已通过/已关单，或本轮已被取消：不再落任何意见，避免通过后继续冒出新轮次
+    if (
+        run.status != AIReviewRun.STATUS_RUNNING
+        or change_set.status != ChangeSet.STATUS_IN_REVIEW
+        or run.head_sha != change_set.head_sha
+    ):
+        if run.status == AIReviewRun.STATUS_RUNNING:
+            run.status = AIReviewRun.STATUS_CANCELLED
+            run.error = "变更集已通过或 head 已变化，结果作废"
+            run.finished_at = timezone.now()
+            run.save(update_fields=["status", "error", "finished_at"])
+        return run
+    result = outcome["result"]
     previous = list(
         change_set.comments.filter(
             is_ai=True, parent__isnull=True, resolved=False
@@ -609,9 +635,15 @@ def run_pending(limit=5):
     )
     done = 0
     for run in rows:
-        if run.head_sha != run.change_set.head_sha:
+        expired = run.head_sha != run.change_set.head_sha
+        closed = run.change_set.status != ChangeSet.STATUS_IN_REVIEW
+        if expired or closed:
             run.status = AIReviewRun.STATUS_CANCELLED
-            run.error = "head 已更新，放弃过期任务"
+            run.error = (
+                "head 已更新，放弃过期任务"
+                if expired
+                else "变更集已通过或已结束，停止 AI 评审"
+            )
             run.finished_at = timezone.now()
             run.save(update_fields=["status", "error", "finished_at"])
             continue
