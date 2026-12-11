@@ -812,6 +812,47 @@ class ReviewToolTests(McpBaseTest):
             any("尚未进入待验收" in item for item in payload.get("warnings", []))
         )
 
+    def test_list_commits_and_commit_diff_without_local_repo(self):
+        change_set = self.make_git_change_set()
+        _, raw = self.issue(self.member, ["review:read"])
+
+        _, result, text = self.call(
+            raw,
+            "list_change_set_commits",
+            {"change_set_id": change_set.id},
+            endpoint="review",
+        )
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        self.assertEqual(len(payload["commits"]), 1)
+        sha = payload["commits"][0]["sha"]
+
+        _, result, text = self.call(
+            raw,
+            "get_commit_diff",
+            {"change_set_id": change_set.id, "sha": sha[:8]},
+            endpoint="review",
+        )
+        self.assertFalse(result.get("isError"), text)
+        payload = json.loads(text)
+        self.assertEqual(payload["sha"], sha)
+        self.assertEqual(payload["files"][0]["path"], "app.py")
+        self.assertIn("return 2", payload["files"][0]["patch"])
+
+    def test_commit_diff_rejects_sha_outside_change_set(self):
+        change_set = self.make_git_change_set()
+        _, raw = self.issue(self.member, ["review:read"])
+        _, result, text = self.call(
+            raw,
+            "get_commit_diff",
+            {"change_set_id": change_set.id, "sha": "f" * 40},
+            endpoint="review",
+        )
+        self.assertTrue(result.get("isError"))
+        self.assertEqual(
+            json.loads(text)["error"]["code"], "COMMIT_NOT_IN_CHANGE"
+        )
+
     def test_submit_round_advances_story_to_pending_accept(self):
         change_set = self.make_git_change_set()
         _, raw = self.issue(

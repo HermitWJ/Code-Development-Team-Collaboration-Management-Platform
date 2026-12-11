@@ -50,6 +50,7 @@ DENY_MARKERS = (
 READ_MAX_LINES = 200
 SEARCH_MAX = 20
 DIFF_MAX_CHARS = 35000
+COMMIT_MAX = 60
 POLL_SECONDS = 2
 
 
@@ -341,6 +342,138 @@ def get_change_set(ctx, args):
     return payload
 
 
+def list_change_set_commits(ctx, args):
+    """本次变更集内的提交清单：每次 push/迭代改了哪些文件、多少行。
+
+    评审方没有本地仓库时，用这个接口按提交逐条看，不必 git log。
+    """
+    change_set = _get_change_set(ctx, args.get("change_set_id"))
+    context = _guard_repo(change_set)
+    repo = context["repo"]
+    base_sha = change_set.fork_point_sha or context["base_sha"]
+    try:
+        rows = git_ops.branch_commits(
+            repo, base_sha, change_set.head_sha, limit=COMMIT_MAX
+        )
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 仓库异常转成可操作提示
+        raise ApiError(
+            400,
+            "GIT_RANGE_FAILED",
+            "读取提交范围失败",
+            {"type": type(exc).__name__},
+        )
+    commits = []
+    for row in rows:
+        stat = git_ops.commit_stat(repo, row["sha"])
+        commits.append(
+            {
+                "sha": row["sha"],
+                "short_sha": row["sha"][:8],
+                "title": row["title"],
+                "author": row["author"],
+                "committed_at": row["committed_at"],
+                "additions": stat["additions"],
+                "deletions": stat["deletions"],
+                "files_changed": stat["files_changed"],
+            }
+        )
+    return {
+        "change_set_id": change_set.id,
+        "base_sha": base_sha,
+        "head_sha": change_set.head_sha,
+        "commits": commits,
+        "truncated": len(rows) >= COMMIT_MAX,
+    }
+
+
+def get_commit_diff(ctx, args):
+    """单个提交的文件与 patch；提交必须属于当前变更集范围。"""
+    change_set = _get_change_set(ctx, args.get("change_set_id"))
+    wanted_sha = str(args.get("sha") or "").strip()
+    if not wanted_sha:
+        raise ApiError(400, "INVALID_PARAM", "sha 不能为空")
+    context = _guard_repo(change_set)
+    repo = context["repo"]
+    base_sha = change_set.fork_point_sha or context["base_sha"]
+    try:
+        rows = git_ops.branch_commits(
+            repo, base_sha, change_set.head_sha, limit=COMMIT_MAX
+        )
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 仓库异常转成可操作提示
+        raise ApiError(
+            400,
+            "GIT_RANGE_FAILED",
+            "读取提交范围失败",
+            {"type": type(exc).__name__},
+        )
+    commit = next(
+        (
+            row
+            for row in rows
+            if row["sha"] == wanted_sha or row["sha"].startswith(wanted_sha)
+        ),
+        None,
+    )
+    if commit is None:
+        raise ApiError(
+            404,
+            "COMMIT_NOT_IN_CHANGE",
+            "该提交不在当前变更集范围内",
+            {"head_sha": change_set.head_sha},
+        )
+
+    path_filter = str(args.get("path") or "").strip()
+    files = git_ops.commit_files(repo, commit["sha"])
+    if path_filter:
+        files = [row for row in files if row["path"] == path_filter]
+        if not files:
+            raise ApiError(404, "FILE_NOT_IN_COMMIT", "该文件不在本次提交内")
+
+    try:
+        budget = int(args.get("max_chars") or DIFF_MAX_CHARS)
+    except (TypeError, ValueError):
+        raise ApiError(400, "INVALID_PARAM", "max_chars 不合法")
+    budget = max(2000, min(budget, 60000))
+    used = 0
+    truncated = False
+    result = []
+    for row in files:
+        if row.get("binary"):
+            patch = f"（二进制文件，未纳入评审：+{row['additions']}/-{row['deletions']}）"
+        else:
+            patch = git_ops.commit_patch(repo, commit["sha"], row["path"]) or ""
+        if used + len(patch) > budget:
+            remain = max(0, budget - used)
+            patch = patch[:remain] + "\n…（本页 diff 已达上限，请按 path 单独读取）"
+            truncated = True
+        used += len(patch)
+        result.append(
+            {
+                "path": row["path"],
+                "additions": row.get("additions", 0),
+                "deletions": row.get("deletions", 0),
+                "binary": bool(row.get("binary")),
+                "patch": patch,
+            }
+        )
+        if truncated:
+            break
+    return {
+        "change_set_id": change_set.id,
+        "sha": commit["sha"],
+        "short_sha": commit["sha"][:8],
+        "title": commit["title"],
+        "author": commit["author"],
+        "committed_at": commit["committed_at"],
+        "files": result,
+        "truncated": truncated,
+    }
+
+
 def get_change_set_diff(ctx, args):
     change_set = _get_change_set(ctx, args.get("change_set_id"))
     context = _guard_repo(change_set)
@@ -591,6 +724,13 @@ def submit_review_round(ctx, args):
                 "latest_head": change_set.head_sha,
                 "latest_head_short": change_set.head_sha[:8],
             },
+        )
+    if change_set.status == ChangeSet.STATUS_APPROVED:
+        # 人工已通过即关单；后续提交由人决定是否重开评审
+        raise ApiError(
+            409,
+            "CHANGE_SET_APPROVED",
+            "该变更集已通过评审，无需继续提交轮次",
         )
 
     context = _guard_repo(change_set)
@@ -949,6 +1089,43 @@ TOOLS = [
             "required": ["change_set_id"],
         },
         "handler": get_change_set_diff,
+    },
+    {
+        "name": "list_change_set_commits",
+        "title": "读取变更集提交清单",
+        "description": (
+            "按时间正序列出本次变更集内的提交及各自文件数/增删行。"
+            "评审没有本地仓库时，用它确认每次迭代提交了什么。"
+        ),
+        "scope": "review:read",
+        "read_only": True,
+        "parameters": {
+            "type": "object",
+            "properties": {"change_set_id": _CSID},
+            "required": ["change_set_id"],
+        },
+        "handler": list_change_set_commits,
+    },
+    {
+        "name": "get_commit_diff",
+        "title": "读取单个提交 diff",
+        "description": (
+            "读取变更集内某一个提交的文件与 patch；可用 path 只看单文件。"
+            "提交必须属于当前变更集范围，不能拿任意 sha。"
+        ),
+        "scope": "review:read",
+        "read_only": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "change_set_id": _CSID,
+                "sha": {"type": "string", "description": "完整或前 7 位以上 sha"},
+                "path": {"type": "string"},
+                "max_chars": {"type": "integer", "description": "默认 35000"},
+            },
+            "required": ["change_set_id", "sha"],
+        },
+        "handler": get_commit_diff,
     },
     {
         "name": "read_repo_file",
