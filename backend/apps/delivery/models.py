@@ -222,6 +222,8 @@ class Pipeline(models.Model):
     stages = models.JSONField(default=list, blank=True)
     # 服务器上的部署脚本，供命令模板里的 {script} 占位；留空表示不使用
     engine_script = models.CharField(max_length=255, blank=True, default="")
+    # 多站点/多目标拓扑里的目标名，供 {target} 占位与 --target 使用
+    deploy_target = models.CharField(max_length=64, blank=True, default="")
     health_check_url = models.CharField(max_length=255, blank=True, default="")
     auto_rollback = models.BooleanField(default=True)
     enabled = models.BooleanField(default=True)
@@ -246,7 +248,10 @@ class Pipeline(models.Model):
     class Meta:
         db_table = "delivery_pipeline"
         ordering = ["environment", "name"]
-        indexes = [models.Index(fields=["team", "enabled"], name="idx_pipeline_team")]
+        indexes = [
+            models.Index(fields=["team", "enabled"], name="idx_pipeline_team"),
+            models.Index(fields=["project", "environment"], name="idx_pipeline_proj_env"),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.environment})"
@@ -302,6 +307,14 @@ class Deployment(models.Model):
     )
     pipeline = models.ForeignKey(
         Pipeline,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="deployments",
+    )
+    # 项目维度过滤与审计：即使流水线删除/改绑，也能按项目查到记录
+    project = models.ForeignKey(
+        Project,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
@@ -376,6 +389,9 @@ class Deployment(models.Model):
         indexes = [
             models.Index(fields=["team", "status"], name="idx_deploy_team_status"),
             models.Index(fields=["team", "created_at"], name="idx_deploy_team_time"),
+            models.Index(
+                fields=["team", "project", "created_at"], name="idx_deploy_team_proj"
+            ),
             models.Index(
                 fields=["pipeline", "created_at"], name="idx_deploy_pipeline_time"
             ),
