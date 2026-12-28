@@ -10,7 +10,8 @@ deploy/
 │   ├── SKILL.md                       初始化 + 部署说明（Agent 可直接调用）
 │   ├── scripts/install.sh             一键首次部署（初始化 + 发布 + 建管理员）
 │   ├── scripts/bootstrap.sh           全新服务器初始化（依赖/用户/目录/Nginx/systemd）
-│   ├── scripts/deploy.sh              发布引擎（doctor/status/frontend/backend/all）
+│   ├── scripts/deploy.sh              发布引擎（doctor/status/capabilities/frontend/backend/all，支持 --target）
+│   ├── scripts/entry.sh               平台下发的薄分发器模板（转发内置或自定义引擎）
 │   └── references/topology.md         路径、端口、环境变量
 ├── systemd/collab-web.service.example gunicorn 单元模板
 ├── systemd/collab-web-worker.service.example 独立部署 worker 单元

@@ -8,6 +8,7 @@
 解压到 ~/.codebuddy/skills/ 后会得到 collab-deploy/ 目录。
 """
 
+import argparse
 from pathlib import Path
 import zipfile
 
@@ -20,16 +21,20 @@ FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 
 
 def main():
+    parser = argparse.ArgumentParser(description="构建 collab-deploy Skill zip")
+    parser.add_argument("--output", default=str(OUTPUT), help="输出 zip 路径")
+    args = parser.parse_args()
+    output = Path(args.output).resolve()
     if not SKILL_ROOT.is_dir():
         raise SystemExit(f"找不到 Skill 目录：{SKILL_ROOT}")
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
 
     files = sorted(
         path
         for path in SKILL_ROOT.rglob("*")
         if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
     )
-    with zipfile.ZipFile(OUTPUT, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in files:
             arcname = f"collab-deploy/{path.relative_to(SKILL_ROOT).as_posix()}"
             info = zipfile.ZipInfo(arcname, date_time=FIXED_TIME)
@@ -38,7 +43,7 @@ def main():
             info.external_attr = mode << 16
             archive.writestr(info, path.read_bytes())
 
-    print(f"built: {OUTPUT} ({OUTPUT.stat().st_size} bytes, {len(files)} files)")
+    print(f"built: {output} ({output.stat().st_size} bytes, {len(files)} files)")
     print("extract: unzip collab-deploy-skill.zip -d ~/.codebuddy/skills/")
 
 

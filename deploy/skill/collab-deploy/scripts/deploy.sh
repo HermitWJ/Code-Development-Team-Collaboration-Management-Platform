@@ -18,8 +18,48 @@ set -o pipefail
 
 APP_NAME="collab"
 CONF_FILE="${COLLAB_DEPLOY_CONF:-/etc/collab-deploy.conf}"
+DEPLOY_TARGET="${DEPLOY_TARGET:-}"
 
-# ---- 默认拓扑：可在 /etc/collab-deploy.conf 覆盖（source 语义） ----
+# 预扫描 --target / --config / --target-conf：必须在加载默认拓扑之前先读目标配置，
+# 否则多站点服务器的目标目录、服务名、Python 解释器会被默认值或旧全局配置盖住。
+PRE_TARGET=""
+PRE_CONFIG=""
+PRE_TARGET_CONF=""
+_expect=""
+for _arg in "$@"; do
+  if [ -n "$_expect" ]; then
+    case "$_expect" in
+      target) PRE_TARGET="$_arg" ;;
+      config) PRE_CONFIG="$_arg" ;;
+      target-conf) PRE_TARGET_CONF="$_arg" ;;
+    esac
+    _expect=""
+    continue
+  fi
+  case "$_arg" in
+    --target) _expect=target ;;
+    --config) _expect=config ;;
+    --target-conf) _expect=target-conf ;;
+    --target=*) PRE_TARGET="${_arg#*=}" ;;
+    --config=*) PRE_CONFIG="${_arg#*=}" ;;
+    --target-conf=*) PRE_TARGET_CONF="${_arg#*=}" ;;
+  esac
+done
+
+if [ -f "$CONF_FILE" ]; then
+  # shellcheck disable=SC1090
+  . "$CONF_FILE"
+fi
+if [ -n "$PRE_CONFIG" ]; then
+  if [ ! -f "$PRE_CONFIG" ]; then
+    printf '[error] 指定配置文件不存在：%s\n' "$PRE_CONFIG" >&2
+    exit 2
+  fi
+  # shellcheck disable=SC1090
+  . "$PRE_CONFIG"
+fi
+
+# ---- 默认拓扑：可在 /etc/collab-deploy.conf / --config / 目标配置中覆盖 ----
 COLLAB_ROOT="${COLLAB_ROOT:-/www/wwwroot/collab}"
 BACKEND_DIR="${BACKEND_DIR:-$COLLAB_ROOT/backend}"
 FRONTEND_DIR="${FRONTEND_DIR:-$COLLAB_ROOT/frontend}"
@@ -41,16 +81,36 @@ HEALTH_INTERVAL="${HEALTH_INTERVAL:-3}"
 GIT_FETCH_TIMEOUT="${GIT_FETCH_TIMEOUT:-120}"
 GIT_FETCH_ATTEMPTS="${GIT_FETCH_ATTEMPTS:-3}"
 
+# 目标级配置：targets/<target>.conf（由平台下发或管理员维护）
+TARGETS_DIR="${TARGETS_DIR:-${DEPLOY_TARGETS_DIR:-$(dirname "$0")/targets}}"
+TARGET_CONF_FILE="$PRE_TARGET_CONF"
+if [ -z "$TARGET_CONF_FILE" ] && [ -n "$PRE_TARGET" ]; then
+  case "$PRE_TARGET" in
+    *[!A-Za-z0-9_-]*)
+      printf '[error] 非法目标名：%s\n' "$PRE_TARGET" >&2
+      exit 2
+      ;;
+  esac
+  TARGET_CONF_FILE="$TARGETS_DIR/$PRE_TARGET.conf"
+fi
+if [ -n "$TARGET_CONF_FILE" ]; then
+  if [ ! -f "$TARGET_CONF_FILE" ]; then
+    printf '[error] 目标配置不存在：%s\n' "$TARGET_CONF_FILE" >&2
+    exit 2
+  fi
+  # shellcheck disable=SC1090
+  . "$TARGET_CONF_FILE"
+fi
+if [ -n "$PRE_TARGET" ]; then
+  DEPLOY_TARGET="$PRE_TARGET"
+fi
+
 # --------------------------------------------------------------------------- #
-# 以代码目录属主身份执行
-#
-# 平台可能用 ubuntu / ec2-user / root 等账号登录，而代码目录属于初始化脚本创建的
-# 部署用户（如 collab）。用户不是属主时：git 报 dubious ownership（连接测试"未检出"）、
-# 备份目录建不出来、.git/FETCH_HEAD 写不了，日志只剩一句 Permission denied。
-# 这里在解析任何配置之前先切换到属主身份，发版不再依赖"平台里填对了用户"。
+# 以代码目录属主身份执行（在配置与 --target 生效之后再判断目录属主）
 # --------------------------------------------------------------------------- #
 ensure_work_owner() {
   local owner run_user
+  [ "${COLLAB_OWNER_SWITCHED:-0}" = "1" ] && return 0
   [ -d "$COLLAB_ROOT" ] || return 0
   owner="$(stat -c %U "$COLLAB_ROOT" 2>/dev/null || true)"
   [ -n "$owner" ] || return 0
@@ -59,7 +119,7 @@ ensure_work_owner() {
   if [ "$(id -u)" = "0" ] || sudo -n -u "$owner" true >/dev/null 2>&1; then
     printf '[info] 代码目录 %s 属于 %s，当前用户 %s；切换为 %s 执行\n' \
       "$COLLAB_ROOT" "$owner" "$run_user" "$owner"
-    exec sudo -n -u "$owner" -H -- "${BASH:-/bin/bash}" "$0" "$@"
+    COLLAB_OWNER_SWITCHED=1 exec sudo -n -u "$owner" -H -- "${BASH:-/bin/bash}" "$0" "$@"
   fi
   printf '[error] 代码目录 %s 属于 %s，当前用户 %s 没有写权限，也无法免密切换到 %s\n' \
     "$COLLAB_ROOT" "$owner" "$run_user" "$owner"
@@ -68,11 +128,6 @@ ensure_work_owner() {
 }
 
 ensure_work_owner "$@"
-
-if [ -f "$CONF_FILE" ]; then
-  # shellcheck disable=SC1090
-  . "$CONF_FILE"
-fi
 
 # 软件源：默认国内镜像，可用 COLLAB_MIRROR=global 关闭
 COLLAB_MIRROR="${COLLAB_MIRROR:-cn}"
@@ -88,13 +143,16 @@ export YARN_REGISTRY="$NPM_REGISTRY"
 
 COMPONENT=""
 BRANCH=""
-NO_MIGRATE=0
+NO_MIGRATE="${NO_MIGRATE:-${SKIP_MIGRATE:-0}}"
 DRY_RUN=0
 SKIP_HEALTH=0
 SKIP_INSTALL=0
 INSTALL_DEPS=0
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="$BACKUP_ROOT/$STAMP"
+if [ -n "$DEPLOY_TARGET" ]; then
+  BACKUP_DIR="${BACKUP_DIR}-$DEPLOY_TARGET"
+fi
 FAILED=0
 
 # 探测结果（detect_env 填充）
@@ -107,9 +165,9 @@ CLOUD="unknown"
 SUDO_OK="no"
 NODE_BIN=""
 NPM_BIN=""
-PKG_RUNNER="npm"
-PYTHON_BIN=""
-PIP_BIN=""
+PKG_RUNNER="${PKG_RUNNER:-}"
+PYTHON_BIN="${PYTHON_BIN:-}"
+PIP_BIN="${PIP_BIN:-}"
 
 # --------------------------------------------------------------------------- #
 # 基础工具
@@ -124,9 +182,13 @@ usage() {
 用法:
   deploy.sh doctor [--install]
   deploy.sh status
-  deploy.sh <frontend|backend|all> --branch <分支> [选项]
+  deploy.sh <frontend|backend|all> [--target <目标>] --branch <分支> [选项]
+  deploy.sh capabilities [--target <目标>]
 
 选项:
+  --target <名>      部署目标名（读取 targets/<名>.conf，支持多站点/变体）
+  --target-conf <路径> 直接指定目标配置文件
+  --config <路径>    额外配置文件（在 /etc/collab-deploy.conf 之后加载）
   --branch <名>      要发布的分支（默认 main）
   --stable <名>      稳定分支（默认 main，失败时回退目标）
   --no-migrate       跳过数据库迁移
@@ -154,6 +216,15 @@ run_cmd() {
     return 0
   fi
   ( cd "$dir" && "$@" )
+}
+
+run_shell() {
+  local dir="$1" cmd="$2"
+  if [ "$DRY_RUN" = "1" ]; then
+    say "[dry-run] (cd $dir && $cmd)"
+    return 0
+  fi
+  ( cd "$dir" && bash -c "$cmd" )
 }
 
 as_root() {
@@ -284,22 +355,26 @@ detect_env() {
     NPM_BIN="$(command -v npm 2>/dev/null || true)"
   fi
 
-  if [ -n "$NPM_BIN" ] && [ -f "$FRONTEND_DIR/pnpm-lock.yaml" ] && command -v pnpm >/dev/null 2>&1; then
-    PKG_RUNNER="pnpm"
-  elif [ -f "$FRONTEND_DIR/yarn.lock" ] && command -v yarn >/dev/null 2>&1; then
-    PKG_RUNNER="yarn"
-  elif [ -f "$FRONTEND_DIR/package-lock.json" ] && [ -n "$NPM_BIN" ]; then
-    PKG_RUNNER="npm-ci"
-  else
-    PKG_RUNNER="npm"
+  if [ -z "$PKG_RUNNER" ]; then
+    if [ -n "$NPM_BIN" ] && [ -f "$FRONTEND_DIR/pnpm-lock.yaml" ] && command -v pnpm >/dev/null 2>&1; then
+      PKG_RUNNER="pnpm"
+    elif [ -f "$FRONTEND_DIR/yarn.lock" ] && command -v yarn >/dev/null 2>&1; then
+      PKG_RUNNER="yarn"
+    elif [ -f "$FRONTEND_DIR/package-lock.json" ] && [ -n "$NPM_BIN" ]; then
+      PKG_RUNNER="npm-ci"
+    else
+      PKG_RUNNER="npm"
+    fi
   fi
 
-  if [ -x "$BACKEND_DIR/.venv/bin/python" ]; then
-    PYTHON_BIN="$BACKEND_DIR/.venv/bin/python"
-    PIP_BIN="$BACKEND_DIR/.venv/bin/pip"
-  else
-    PYTHON_BIN="$(command -v python3 2>/dev/null || true)"
-    PIP_BIN=""
+  if [ -z "$PYTHON_BIN" ]; then
+    if [ -x "$BACKEND_DIR/.venv/bin/python" ]; then
+      PYTHON_BIN="$BACKEND_DIR/.venv/bin/python"
+      PIP_BIN="$BACKEND_DIR/.venv/bin/pip"
+    else
+      PYTHON_BIN="$(command -v python3 2>/dev/null || true)"
+      PIP_BIN=""
+    fi
   fi
 }
 
@@ -343,7 +418,11 @@ doctor() {
 
   step "依赖"
   say "git      : $(git --version 2>/dev/null || echo missing)"
-  say "python3  : $(python3 -V 2>&1 || echo missing)"
+  say "目标     : ${DEPLOY_TARGET:-default}"
+  say "后端目录 : $BACKEND_DIR"
+  say "前端目录 : $FRONTEND_DIR"
+  say "Web 根目录: $WEB_ROOT"
+  say "python   : $([ -n "$PYTHON_BIN" ] && "$PYTHON_BIN" -V 2>&1 || echo missing) ($PYTHON_BIN)"
   say "venv     : $([ -x "$BACKEND_DIR/.venv/bin/python" ] && echo "$BACKEND_DIR/.venv" || echo missing)"
   say "node     : $([ -n "$NODE_BIN" ] && "$NODE_BIN" -v || echo missing)"
   say "npm      : $([ -n "$NPM_BIN" ] && "$NPM_BIN" -v || echo missing)"
@@ -459,6 +538,10 @@ git_fetch() {
 git_pull() {
   local dir="$1" branch="$2"
   step "拉取代码：$dir @ $branch"
+  if [ "$DRY_RUN" = "1" ]; then
+    say "[dry-run] (cd $dir && git fetch --prune origin && git checkout -B $branch origin/$branch && git reset --hard origin/$branch)"
+    return 0
+  fi
   repair_repo_link "$dir"
   if ! in_git_repo "$dir"; then
     fail "$dir 不在 git 仓库内；请用初始化脚本（--repo）克隆，或检查代码目录属主"
@@ -496,6 +579,15 @@ git_pull() {
 
 install_frontend() {
   local dir="$1"
+  if [ "$DRY_RUN" = "1" ]; then
+    say "[dry-run] 前端依赖安装（${FRONTEND_INSTALL_CMD:-按锁文件选择 $PKG_RUNNER}）"
+    return 0
+  fi
+  if [ -n "${FRONTEND_INSTALL_CMD:-}" ]; then
+    step "安装前端依赖（自定义命令）"
+    run_shell "$dir" "$FRONTEND_INSTALL_CMD" || { fail "前端依赖安装失败"; return 1; }
+    return 0
+  fi
   step "安装前端依赖（$PKG_RUNNER）"
   if [ -d "$dir/node_modules" ] && [ -z "$(git_at "$dir" diff --name-only HEAD~1 -- package-lock.json pnpm-lock.yaml yarn.lock 2>/dev/null)" ]; then
     say "[skip] 锁文件未变化，复用 node_modules"
@@ -513,14 +605,24 @@ install_frontend() {
 
 build_frontend() {
   local dir="$1" branch="$2"
+  local dist_dir="${FRONTEND_DIST_DIR:-dist}"
   step "构建前端"
-  [ -n "$NODE_BIN" ] || { fail "找不到 node，请先安装 Node.js 20+"; return 1; }
-  case "$PKG_RUNNER" in
-    pnpm) run_cmd "$dir" pnpm run build || { fail "pnpm build 失败"; return 1; } ;;
-    yarn) run_cmd "$dir" yarn build || { fail "yarn build 失败"; return 1; } ;;
-    *) run_cmd "$dir" npm run build || { fail "npm run build 失败"; return 1; } ;;
-  esac
-  [ -f "$dir/dist/index.html" ] || { fail "构建产物缺少 dist/index.html"; return 1; }
+  if [ -n "${FRONTEND_BUILD_CMD:-}" ]; then
+    run_shell "$dir" "$FRONTEND_BUILD_CMD" || { fail "自定义前端构建失败"; return 1; }
+  else
+    if [ "$DRY_RUN" != "1" ]; then
+      [ -n "$NODE_BIN" ] || { fail "找不到 node，请先安装 Node.js 20+"; return 1; }
+    fi
+    case "$PKG_RUNNER" in
+      pnpm) run_cmd "$dir" pnpm run build || { fail "pnpm build 失败"; return 1; } ;;
+      yarn) run_cmd "$dir" yarn build || { fail "yarn build 失败"; return 1; } ;;
+      *) run_cmd "$dir" npm run build || { fail "npm run build 失败"; return 1; } ;;
+    esac
+  fi
+  if [ "$DRY_RUN" != "1" ] && [ ! -f "$dir/$dist_dir/index.html" ]; then
+    fail "构建产物缺少 $dist_dir/index.html"
+    return 1
+  fi
   if [ "$DRY_RUN" != "1" ]; then
     {
       printf '%s\n' "$branch"
@@ -538,6 +640,15 @@ build_frontend() {
 
 install_backend() {
   local dir="$1"
+  if [ "$DRY_RUN" = "1" ]; then
+    say "[dry-run] 后端依赖安装（${BACKEND_INSTALL_CMD:-${PYTHON_BIN:-python3} -m pip install -r requirements.txt}）"
+    return 0
+  fi
+  if [ -n "${BACKEND_INSTALL_CMD:-}" ]; then
+    step "安装后端依赖（自定义命令）"
+    run_shell "$dir" "$BACKEND_INSTALL_CMD" || { fail "后端依赖安装失败"; return 1; }
+    return 0
+  fi
   step "安装后端依赖"
   if [ -z "$PYTHON_BIN" ]; then
     fail "找不到 python3，请先安装"
@@ -592,6 +703,17 @@ load_backend_env() {
 migrate_backend() {
   local dir="$1" plan plan_out
   step "数据库迁移"
+  if [ "$DRY_RUN" = "1" ]; then
+    say "[dry-run] 检查迁移计划并按需执行 migrate / collectstatic"
+    return 0
+  fi
+  if [ -n "${MIGRATE_CMD:-}" ]; then
+    run_shell "$dir" "$MIGRATE_CMD" || { fail "自定义迁移命令失败"; return 1; }
+    if [ "${SKIP_COLLECTSTATIC:-0}" != "1" ]; then
+      run_shell "$dir" "${COLLECTSTATIC_CMD:-$PYTHON_BIN manage.py collectstatic --noinput}" || { fail "collectstatic 失败"; return 1; }
+    fi
+    return 0
+  fi
   [ -n "$PYTHON_BIN" ] || { fail "找不到 python3，无法执行迁移"; return 1; }
   load_backend_env
   if ! plan_out="$( cd "$dir" && "$PYTHON_BIN" manage.py showmigrations --plan 2>&1 )"; then
@@ -611,6 +733,11 @@ migrate_backend() {
 
 restart_backend() {
   step "重启后端服务 $SERVICE_NAME（$INIT_SYSTEM）"
+  if [ -n "${RESTART_CMD:-}" ]; then
+    run_shell "$BACKEND_DIR" "$RESTART_CMD" || { fail "自定义重启命令失败"; return 1; }
+    say "[info] 服务已重载"
+    return 0
+  fi
   if [ "$DRY_RUN" = "1" ]; then
     say "[dry-run] 重启 $SERVICE_NAME"
     return 0
@@ -727,6 +854,7 @@ rollback() {
 case "$1" in
   doctor) COMPONENT="doctor"; shift ;;
   status) detect_env; show_status; exit $? ;;
+  capabilities|--capabilities) COMPONENT="capabilities"; shift ;;
   frontend|backend|all) COMPONENT="$1"; shift ;;
   -h|--help|help) usage; exit 0 ;;
   *) usage; exit 2 ;;
@@ -734,6 +862,8 @@ esac
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --target|--target-conf|--config) shift 2 ;;
+    --target=*|--target-conf=*|--config=*) shift ;;
     --branch) BRANCH="${2:-}"; shift 2 ;;
     --stable) STABLE_BRANCH="${2:-main}"; shift 2 ;;
     --no-migrate) NO_MIGRATE=1; shift ;;
@@ -744,6 +874,11 @@ while [ $# -gt 0 ]; do
     *) fail "未知参数：$1"; usage; exit 2 ;;
   esac
 done
+
+if [ "$COMPONENT" = "capabilities" ]; then
+  say "{\"engine\":\"builtin\",\"target\":\"$DEPLOY_TARGET\",\"manages_git\":true,\"manages_rollback\":true,\"manages_health_check\":true,\"health_url_from\":\"config\"}"
+  exit 0
+fi
 
 detect_env
 
