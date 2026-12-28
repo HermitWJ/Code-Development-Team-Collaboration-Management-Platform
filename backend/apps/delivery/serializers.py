@@ -28,6 +28,7 @@ class DeployServerSerializer(serializers.ModelSerializer):
     fingerprint_short = serializers.SerializerMethodField()
     pipeline_count = serializers.SerializerMethodField()
     onboarding = serializers.SerializerMethodField()
+    deploy_binding = serializers.SerializerMethodField()
 
     # 只进不出：空串表示不改动，clear_credential=true 才清空
     credential = serializers.CharField(
@@ -71,6 +72,7 @@ class DeployServerSerializer(serializers.ModelSerializer):
             "notes",
             "pipeline_count",
             "onboarding",
+            "deploy_binding",
             "created_at",
             "updated_at",
         ]
@@ -92,15 +94,24 @@ class DeployServerSerializer(serializers.ModelSerializer):
     def get_pipeline_count(self, obj):
         return obj.pipelines.count()
 
+    def get_deploy_binding(self, obj):
+        return (obj.facts or {}).get("deploy_binding") or None
+
     def get_onboarding(self, obj):
         facts = obj.facts or {}
+        binding = facts.get("deploy_binding") or {}
+        custom_bound = bool(binding.get("script")) and binding.get("mode") in (
+            "custom",
+            "existing",
+        )
 
         def step(key, label, done, hint):
             return {"key": key, "label": label, "done": bool(done), "hint": hint}
 
+        check_keys = ("GIT", "PYTHON") if custom_bound else ("GIT", "PYTHON", "NODE", "NPM")
         missing = [
             key
-            for key in ("GIT", "PYTHON", "NODE", "NPM")
+            for key in check_keys
             if facts.get(key) in (None, "", "none")
         ]
         steps = [
@@ -131,8 +142,8 @@ class DeployServerSerializer(serializers.ModelSerializer):
             step(
                 "script",
                 "下发部署脚本",
-                facts.get("DEPLOY_SCRIPT") == "yes",
-                "点「下发部署脚本」，或初始化时自动同步",
+                facts.get("DEPLOY_SCRIPT") == "yes" or bool(binding.get("script")),
+                "点「下发部署脚本」完成预检下发，或直接绑定服务器已有的自定义入口",
             ),
             step(
                 "pipeline",
@@ -308,6 +319,7 @@ def _clean_stage(stage, index):
         "command": command[:2000],
         "timeout": timeout,
         "optional": bool(stage.get("optional")),
+        "enabled": stage.get("enabled") is not False,
     }
     if kind == "http":
         try:
@@ -318,6 +330,7 @@ def _clean_stage(stage, index):
 
 
 class PipelineSerializer(serializers.ModelSerializer):
+    project_id = serializers.ReadOnlyField()
     project_name = serializers.CharField(source="project.name", read_only=True)
     server_name = serializers.CharField(source="server.name", read_only=True)
     server_provider = serializers.CharField(source="server.provider", read_only=True)
@@ -336,6 +349,7 @@ class PipelineSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "project",
+            "project_id",
             "project_name",
             "server",
             "server_name",
@@ -353,6 +367,7 @@ class PipelineSerializer(serializers.ModelSerializer):
             "allowed_branch_glob",
             "stages",
             "engine_script",
+            "deploy_target",
             "health_check_url",
             "auto_rollback",
             "enabled",
@@ -402,9 +417,22 @@ class PipelineSerializer(serializers.ModelSerializer):
         work_dir = (value or "").strip()
         if not work_dir:
             raise serializers.ValidationError("请填写服务器上的工作目录")
-        if len(work_dir) > 255:
-            raise serializers.ValidationError("工作目录过长")
+        if len(work_dir) > 255 or not _valid_abs_path(work_dir):
+            raise serializers.ValidationError("工作目录必须是绝对路径且不能包含 ..")
         return work_dir
+
+    def validate_deploy_target(self, value):
+        import re
+
+        target = (value or "").strip()
+        if target and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$", target):
+            raise serializers.ValidationError("部署目标名只允许字母、数字、_、-")
+        return target
+
+    def validate_project(self, value):
+        if value is None:
+            raise serializers.ValidationError("流水线必须绑定所属项目，以实现项目级隔离")
+        return value
 
     def validate_default_branch(self, value):
         branch = (value or "").strip()

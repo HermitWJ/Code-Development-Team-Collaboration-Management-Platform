@@ -17,7 +17,7 @@ from apps.code.models import CodeBranch
 from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
 from apps.common.permissions import MANAGER_ROLES, IsTeamMember
-from apps.delivery import remote
+from apps.delivery import deploy_script, remote
 from apps.delivery.models import DeployServer, Deployment, Pipeline
 from apps.delivery.presets import STAGE_PRESETS
 from apps.delivery.providers import INSTALL_HINTS, OS_FAMILIES, PROVIDERS
@@ -32,9 +32,12 @@ from apps.delivery.serializers import (
 LOG_PAGE_LIMIT = 800
 
 
-def _stats_map(team_id):
+def _stats_map(team_id, project_id=None):
+    queryset = Deployment.objects.filter(team_id=team_id)
+    if project_id is not None:
+        queryset = queryset.filter(project_id=project_id)
     rows = (
-        Deployment.objects.filter(team_id=team_id)
+        queryset
         .values("pipeline_id")
         .annotate(
             total=Count("id"),
@@ -65,18 +68,31 @@ def _stats_map(team_id):
     }
 
 
-def _busy_pipeline_ids(team_id):
-    return set(
-        Deployment.objects.filter(
-            team_id=team_id, status__in=Deployment.ACTIVE_STATUSES
-        ).values_list("pipeline_id", flat=True)
+def _busy_pipeline_ids(team_id, project_id=None):
+    queryset = Deployment.objects.filter(
+        team_id=team_id, status__in=Deployment.ACTIVE_STATUSES
     )
+    if project_id is not None:
+        queryset = queryset.filter(project_id=project_id)
+    return set(queryset.values_list("pipeline_id", flat=True))
 
 
-def _get_pipeline(team_id, pipeline_id):
+def _request_project_id(request):
+    raw = request.query_params.get("project_id")
+    if raw in (None, ""):
+        raw = request.data.get("project_id") if hasattr(request.data, "get") else None
+    try:
+        return int(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ApiError(400, "INVALID_PARAM", "project_id 必须是整数")
+
+
+def _get_pipeline(team_id, pipeline_id, project_id=None):
+    queryset = Pipeline.objects.filter(id=pipeline_id, team_id=team_id)
+    if project_id is not None:
+        queryset = queryset.filter(project_id=project_id)
     pipeline = (
-        Pipeline.objects.filter(id=pipeline_id, team_id=team_id)
-        .select_related("project", "server")
+        queryset.select_related("project", "server")
         .first()
     )
     if pipeline is None:
@@ -84,10 +100,14 @@ def _get_pipeline(team_id, pipeline_id):
     return pipeline
 
 
-def _get_deployment(team_id, deployment_id):
+def _get_deployment(team_id, deployment_id, project_id=None):
+    queryset = Deployment.objects.filter(id=deployment_id, team_id=team_id)
+    if project_id is not None:
+        queryset = queryset.filter(
+            Q(project_id=project_id) | Q(project__isnull=True, pipeline__project_id=project_id)
+        )
     deployment = (
-        Deployment.objects.filter(id=deployment_id, team_id=team_id)
-        .select_related("pipeline", "operator")
+        queryset.select_related("pipeline", "operator")
         .first()
     )
     if deployment is None:
@@ -95,25 +115,59 @@ def _get_deployment(team_id, deployment_id):
     return deployment
 
 
-def _project_from_payload(request, team):
-    project_id = request.data.get("project")
+def _project_from_payload(request, team, current=None):
+    key = "project" if "project" in request.data else "project_id"
+    project_id = request.data.get(key)
     if project_id in (None, "", 0, "0"):
-        return None
+        if current is not None and key not in request.data:
+            return current
+        raise ApiError(400, "PROJECT_REQUIRED", "流水线必须绑定项目，请先选择所属项目")
     from apps.stories.models import Project
 
     project = Project.objects.filter(id=project_id, team=team).first()
     if project is None:
         raise ApiError(400, "INVALID_PARAM", "项目不存在或不属于当前团队")
+    if current is not None and current.id != project.id:
+        raise ApiError(
+            400,
+            "PROJECT_IMMUTABLE",
+            "流水线所属项目不可变更，请在目标项目下新建流水线",
+        )
     return project
 
 
 def _body_without_project(request):
-    """取出请求体并剔除 project/server：归属要按团队反查，不能交给序列化器全局查。"""
+    """取出请求体并剔除归属与上下文控制字段，不能交给序列化器全局查。"""
     data = request.data
     payload = data.dict() if hasattr(data, "dict") else dict(data)
-    payload.pop("project", None)
-    payload.pop("server", None)
+    for key in ("project", "project_id", "server", "apply_capabilities", "server_updates"):
+        payload.pop(key, None)
     return payload
+
+
+def _check_work_dir_isolation(team, project, server, work_dir, exclude_id=None):
+    """不同项目不得共用同一个检出工作目录，否则 git reset / 构建会互相踩踏。"""
+    from django.db.models import Q as _Q
+
+    queryset = Pipeline.objects.filter(
+        team=team, work_dir=work_dir, server=server
+    ).exclude(pk=exclude_id)
+    conflict = queryset.filter(~_Q(project=project)).first()
+    if conflict is not None:
+        raise ApiError(
+            409,
+            "WORK_DIR_CONFLICT",
+            f"工作目录 {work_dir} 已被其它项目流水线「{conflict.name}」使用，请为不同项目使用独立目录",
+        )
+
+
+def _apply_binding_to_stages(stages, server, auto_rollback):
+    binding = ((server.facts or {}).get("deploy_binding") or {}) if server else {}
+    caps = binding.get("capabilities") or {}
+    if not caps:
+        return stages, auto_rollback
+    rows, rb, _ = deploy_script.apply_capabilities(stages, caps)
+    return rows, (rb if rb is not None else auto_rollback)
 
 
 def _get_server(team_id, server_id):
@@ -147,7 +201,11 @@ def _refresh_server(server, probe_result):
     server.status = DeployServer.STATUS_ONLINE
     server.last_checked_at = timezone.now()
     server.last_error = ""
-    server.facts = probe_result.get("facts") or server.facts
+    old_facts = server.facts or {}
+    new_facts = dict(probe_result.get("facts") or old_facts)
+    if old_facts.get("deploy_binding"):
+        new_facts["deploy_binding"] = old_facts["deploy_binding"]
+    server.facts = new_facts
     detected = probe_result.get("family")
     if detected and server.os_family == DeployServer.OS_AUTO:
         server.os_family = (
@@ -312,7 +370,7 @@ class DeployServerDetailView(TeamContextMixin, APIView):
         data = DeployServerSerializer(server).data
         data["pipelines"] = list(
             Pipeline.objects.filter(server=server).values(
-                "id", "name", "environment", "work_dir"
+                "id", "name", "environment", "work_dir", "project_id", "deploy_target"
             )
         )
         return Response(data)
@@ -404,6 +462,21 @@ class DeployServerBootstrapView(TeamContextMixin, APIView):
         return Response({"ok": result["ok"], **result})
 
 
+class DeployServerDeployPreflightView(TeamContextMixin, APIView):
+    """下发部署脚本前的只读探测：回显拓扑、候选目标、已有脚本与冲突。"""
+
+    permission_classes = [IsAuthenticated, IsTeamMember]
+
+    def post(self, request, team_id, server_id):
+        team, _ = self.get_team_context(request, MANAGER_ROLES)
+        server = _get_server(team.id, server_id)
+        try:
+            return Response(deploy_script.preflight(server, request.data))
+        except remote.RemoteError as exc:
+            _mark_server_error(server, exc)
+            raise ApiError(400, "DEPLOY_PREFLIGHT_FAILED", str(exc))
+
+
 class DeployServerUploadSkillView(TeamContextMixin, APIView):
     permission_classes = [IsAuthenticated, IsTeamMember]
 
@@ -411,18 +484,45 @@ class DeployServerUploadSkillView(TeamContextMixin, APIView):
         team, _ = self.get_team_context(request, MANAGER_ROLES)
         server = _get_server(team.id, server_id)
         try:
-            result = remote.upload_skill(server)
+            result = remote.upload_skill(server, options=request.data)
+        except deploy_script.DeployScriptConflict as exc:
+            raise ApiError(409, "DEPLOY_SCRIPT_CONFLICT", str(exc))
         except remote.RemoteError as exc:
-            _mark_server_error(server, exc)
+            if not request.data.get("action") == "rollback":
+                server.last_error = str(exc)[:255]
+                server.save(update_fields=["last_error"])
             raise ApiError(400, "SKILL_UPLOAD_FAILED", str(exc))
+
+        if request.data.get("apply_suggestions"):
+            allowed_keys = {
+                "work_root",
+                "web_root",
+                "repo_branch",
+                "repo_url",
+                "service_name",
+                "python_bin",
+            }
+            updates = {
+                key: value
+                for key, value in dict(request.data.get("server_updates") or {}).items()
+                if key in allowed_keys and value not in (None, "")
+            }
+            if updates:
+                ser = DeployServerSerializer(server, data=updates, partial=True)
+                ser.is_valid(raise_exception=True)
+                server = ser.save()
+
         server.status = DeployServer.STATUS_ONLINE
         server.last_checked_at = timezone.now()
         server.last_error = ""
-        server.skill_digest = remote.skill_digest()
-        server.save(
-            update_fields=["status", "last_checked_at", "last_error", "skill_digest"]
-        )
-        return Response({"ok": True, **result})
+        server.save(update_fields=["status", "last_checked_at", "last_error"])
+        if request.data.get("apply_suggestions") or request.data.get("action") == "rollback":
+            try:
+                _refresh_server(server, remote.probe(server))
+            except remote.RemoteError:
+                pass
+        data = DeployServerSerializer(server).data
+        return Response({**result, "ok": result.get("ok", True), "server": data})
 
 
 class DeployServerResetFingerprintView(TeamContextMixin, APIView):
@@ -442,26 +542,42 @@ class PipelineListCreateView(TeamContextMixin, APIView):
 
     def get(self, request, team_id):
         team, _ = self.get_team_context(request)
+        raw_project_id = request.query_params.get("project_id")
+        all_projects = request.query_params.get("all_projects") in ("1", "true", "yes")
+        project = None
         rows = Pipeline.objects.filter(team=team).select_related("project", "server")
-        project_id = request.query_params.get("project_id")
-        if project_id:
-            rows = rows.filter(project_id=project_id)
+        project_pk = None
+        if raw_project_id not in (None, ""):
+            if str(raw_project_id) in ("0", "-1"):
+                rows = rows.none()
+            else:
+                project = self.get_project(team, raw_project_id)
+                project_pk = project.id
+                rows = rows.filter(project_id=project.id)
+        elif not all_projects:
+            # 默认不跨项目返回全量列表；显式 all_projects=1 才汇总团队全部流水线
+            rows = rows.none()
+
         rows = rows.order_by("environment", "-enabled", "name")
         context = {
-            "stats_map": _stats_map(team.id),
-            "busy_pipeline_ids": _busy_pipeline_ids(team.id),
+            "stats_map": _stats_map(team.id, project_pk),
+            "busy_pipeline_ids": _busy_pipeline_ids(team.id, project_pk),
         }
         data = PipelineSerializer(rows, many=True, context=context).data
-        active = Deployment.objects.filter(
+        active_q = Deployment.objects.filter(
             team=team, status__in=Deployment.ACTIVE_STATUSES
-        ).count()
+        )
+        if project_pk is not None:
+            active_q = active_q.filter(project_id=project_pk)
+        elif not all_projects:
+            active_q = active_q.none()
         return Response(
             {
                 "results": data,
                 "summary": {
                     "total": len(data),
                     "enabled": sum(1 for row in data if row["enabled"]),
-                    "running": active,
+                    "running": active_q.count(),
                     "failed_last": sum(
                         1 for row in data if row["last_status"] == Pipeline.STATUS_FAILED
                     ),
@@ -474,10 +590,32 @@ class PipelineListCreateView(TeamContextMixin, APIView):
         team, _ = self.get_team_context(request, MANAGER_ROLES)
         project = _project_from_payload(request, team)
         _, server = _server_from_payload(request, team)
-        serializer = PipelineSerializer(data=_body_without_project(request))
+        payload = _body_without_project(request)
+        serializer = PipelineSerializer(data=payload)
         serializer.is_valid(raise_exception=True)
+        work_dir = serializer.validated_data.get("work_dir") or payload.get("work_dir")
+        _check_work_dir_isolation(team, project, server, work_dir)
+
+        stages = serializer.validated_data.get("stages", [])
+        auto_rollback = serializer.validated_data.get("auto_rollback", True)
+        engine_script = serializer.validated_data.get("engine_script", "")
+        binding = ((server.facts or {}).get("deploy_binding") or {}) if server else {}
+        if not engine_script and binding.get("script"):
+            engine_script = binding["script"]
+        if binding.get("capabilities"):
+            stages, auto_rollback = _apply_binding_to_stages(stages, server, auto_rollback)
+
+        save_kwargs = {}
+        if "stages" in serializer.validated_data or stages:
+            save_kwargs["stages"] = stages
+        save_kwargs["auto_rollback"] = auto_rollback
+        save_kwargs["engine_script"] = engine_script
         pipeline = serializer.save(
-            team=team, created_by=request.user, project=project, server=server
+            team=team,
+            created_by=request.user,
+            project=project,
+            server=server,
+            **save_kwargs,
         )
         return Response(PipelineSerializer(pipeline).data, status=201)
 
@@ -487,10 +625,12 @@ class PipelineDetailView(TeamContextMixin, APIView):
 
     def get(self, request, team_id, pipeline_id):
         team, _ = self.get_team_context(request)
-        pipeline = _get_pipeline(team.id, pipeline_id)
+        pipeline = _get_pipeline(
+            team.id, pipeline_id, project_id=_request_project_id(request)
+        )
         context = {
-            "stats_map": _stats_map(team.id),
-            "busy_pipeline_ids": _busy_pipeline_ids(team.id),
+            "stats_map": _stats_map(team.id, pipeline.project_id),
+            "busy_pipeline_ids": _busy_pipeline_ids(team.id, pipeline.project_id),
         }
         recent = (
             Deployment.objects.filter(pipeline=pipeline)
@@ -506,25 +646,51 @@ class PipelineDetailView(TeamContextMixin, APIView):
 
     def patch(self, request, team_id, pipeline_id):
         team, _ = self.get_team_context(request, MANAGER_ROLES)
-        pipeline = _get_pipeline(team.id, pipeline_id)
+        pipeline = _get_pipeline(
+            team.id, pipeline_id, project_id=_request_project_id(request)
+        )
         project = (
-            _project_from_payload(request, team)
-            if "project" in request.data
+            _project_from_payload(request, team, current=pipeline.project)
+            if ("project" in request.data or "project_id" in request.data)
             else pipeline.project
         )
-        server_given, server = _server_from_payload(request, team)
+        server_given, server_payload = _server_from_payload(request, team)
+        server = server_payload if server_given else pipeline.server
         serializer = PipelineSerializer(
             pipeline, data=_body_without_project(request), partial=True
         )
         serializer.is_valid(raise_exception=True)
-        pipeline = serializer.save(
-            project=project, server=server if server_given else pipeline.server
+        work_dir = serializer.validated_data.get("work_dir") or pipeline.work_dir
+        _check_work_dir_isolation(team, project, server, work_dir, exclude_id=pipeline.id)
+
+        binding = ((server.facts or {}).get("deploy_binding") or {}) if server else {}
+        engine_script = serializer.validated_data.get("engine_script", pipeline.engine_script)
+        if not engine_script and binding.get("script"):
+            engine_script = binding["script"]
+        auto_rollback = serializer.validated_data.get("auto_rollback", pipeline.auto_rollback)
+        stages = serializer.validated_data.get("stages", pipeline.stages or [])
+        apply_caps = bool(request.data.get("apply_capabilities")) or (
+            "server" in request.data and bool(binding.get("capabilities"))
         )
+        if apply_caps:
+            stages, auto_rollback = _apply_binding_to_stages(stages, server, auto_rollback)
+
+        save_kwargs = {
+            "project": project,
+            "server": server,
+            "engine_script": engine_script,
+            "auto_rollback": auto_rollback,
+        }
+        if apply_caps or "stages" in serializer.validated_data:
+            save_kwargs["stages"] = stages
+        pipeline = serializer.save(**save_kwargs)
         return Response(PipelineSerializer(pipeline).data)
 
     def delete(self, request, team_id, pipeline_id):
         team, _ = self.get_team_context(request, MANAGER_ROLES)
-        pipeline = _get_pipeline(team.id, pipeline_id)
+        pipeline = _get_pipeline(
+            team.id, pipeline_id, project_id=_request_project_id(request)
+        )
         if Deployment.objects.filter(
             pipeline=pipeline, status__in=Deployment.ACTIVE_STATUSES
         ).exists():
@@ -538,7 +704,11 @@ class PipelineRunView(TeamContextMixin, APIView):
 
     def post(self, request, team_id, pipeline_id):
         team, _ = self.get_team_context(request)
-        pipeline = _get_pipeline(team.id, pipeline_id)
+        pipeline = _get_pipeline(
+            team.id, pipeline_id, project_id=_request_project_id(request)
+        )
+        if not pipeline.project_id:
+            raise ApiError(400, "PROJECT_REQUIRED", "流水线未绑定项目，不能发布")
         if not pipeline.enabled:
             raise ApiError(400, "PIPELINE_DISABLED", "流水线已停用")
         branch = request.data.get("branch") or pipeline.default_branch
@@ -559,7 +729,9 @@ class PipelineBranchOptionsView(TeamContextMixin, APIView):
 
     def get(self, request, team_id, pipeline_id):
         team, _ = self.get_team_context(request)
-        pipeline = _get_pipeline(team.id, pipeline_id)
+        pipeline = _get_pipeline(
+            team.id, pipeline_id, project_id=_request_project_id(request)
+        )
         names = {}
         if pipeline.project_id:
             for row in CodeBranch.objects.filter(project_id=pipeline.project_id):
@@ -593,9 +765,29 @@ class DeploymentListView(TeamContextMixin, APIView):
     def get(self, request, team_id):
         team, _ = self.get_team_context(request)
         rows = Deployment.objects.filter(team=team).select_related(
-            "pipeline", "operator"
+            "pipeline", "operator", "project"
         )
+        raw_project_id = request.query_params.get("project_id")
         pipeline_id = request.query_params.get("pipeline_id")
+        all_projects = request.query_params.get("all_projects") in ("1", "true", "yes")
+        if raw_project_id not in (None, ""):
+            if str(raw_project_id) in ("0", "-1"):
+                rows = rows.none()
+            else:
+                project = self.get_project(team, raw_project_id)
+                rows = rows.filter(
+                    Q(project_id=project.id)
+                    | Q(project__isnull=True, pipeline__project_id=project.id)
+                )
+        elif pipeline_id:
+            linked = Pipeline.objects.filter(id=pipeline_id, team=team).first()
+            if linked is not None and linked.project_id:
+                rows = rows.filter(
+                    Q(project_id=linked.project_id)
+                    | Q(project__isnull=True, pipeline__project_id=linked.project_id)
+                )
+        elif not all_projects:
+            rows = rows.none()
         if pipeline_id:
             rows = rows.filter(pipeline_id=pipeline_id)
         status = (request.query_params.get("status") or "").strip()
@@ -660,7 +852,9 @@ class DeploymentDetailView(TeamContextMixin, APIView):
 
     def get(self, request, team_id, deployment_id):
         team, _ = self.get_team_context(request)
-        deployment = _get_deployment(team.id, deployment_id)
+        deployment = _get_deployment(
+            team.id, deployment_id, project_id=_request_project_id(request)
+        )
         return Response(DeploymentDetailSerializer(deployment).data)
 
 
@@ -671,7 +865,9 @@ class DeploymentLogView(TeamContextMixin, APIView):
 
     def get(self, request, team_id, deployment_id):
         team, _ = self.get_team_context(request)
-        deployment = _get_deployment(team.id, deployment_id)
+        deployment = _get_deployment(
+            team.id, deployment_id, project_id=_request_project_id(request)
+        )
         limit = LOG_PAGE_LIMIT
         if request.query_params.get("tail") in ("1", "true", "yes"):
             total_lines = read_log(deployment, 0, 0)[2]
@@ -700,7 +896,9 @@ class DeploymentCancelView(TeamContextMixin, APIView):
 
     def post(self, request, team_id, deployment_id):
         team, membership = self.get_team_context(request)
-        deployment = _get_deployment(team.id, deployment_id)
+        deployment = _get_deployment(
+            team.id, deployment_id, project_id=_request_project_id(request)
+        )
         if (
             deployment.operator_id != request.user.id
             and membership.role not in MANAGER_ROLES
@@ -715,7 +913,9 @@ class DeploymentRollbackView(TeamContextMixin, APIView):
 
     def post(self, request, team_id, deployment_id):
         team, _ = self.get_team_context(request)
-        deployment = _get_deployment(team.id, deployment_id)
+        deployment = _get_deployment(
+            team.id, deployment_id, project_id=_request_project_id(request)
+        )
         pipeline = deployment.pipeline
         if pipeline is None:
             raise ApiError(400, "PIPELINE_MISSING", "流水线已删除，无法回退")

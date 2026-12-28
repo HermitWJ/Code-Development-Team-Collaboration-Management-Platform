@@ -6,6 +6,7 @@ from apps.delivery.views import (
     DeliveryProviderCatalogView,
     DeliverySkillPackageView,
     DeployServerBootstrapView,
+    DeployServerDeployPreflightView,
     DeployServerDetailView,
     DeployServerListCreateView,
     DeployServerResetFingerprintView,
@@ -58,6 +59,11 @@ urlpatterns = [
         "servers/<int:server_id>/bootstrap/",
         DeployServerBootstrapView.as_view(),
         name="server-bootstrap",
+    ),
+    path(
+        "servers/<int:server_id>/deploy-preflight/",
+        DeployServerDeployPreflightView.as_view(),
+        name="server-deploy-preflight",
     ),
     path(
         "servers/<int:server_id>/upload-skill/",
