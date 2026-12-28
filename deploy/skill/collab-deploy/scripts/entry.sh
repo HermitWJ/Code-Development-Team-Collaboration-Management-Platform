@@ -46,7 +46,11 @@ FORWARD_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --target)
-      TARGET="${2:-}"
+      if [ $# -lt 2 ]; then
+        printf '[error] 参数 --target 缺少取值\n' >&2
+        exit 2
+      fi
+      TARGET="$2"
       shift 2
       ;;
     --target=*)

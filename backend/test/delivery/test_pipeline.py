@@ -156,3 +156,78 @@ class PipelineProjectIsolationTests(DeliveryTestBase):
             format="json",
         )
         self.assertEqual(run_a.status_code, 202, run_a.data)
+
+    def test_work_dir_normalization_blocks_trailing_slash_bypass(self):
+        resp = self.client.post(
+            f"{self.base}/pipelines/",
+            self.make_payload(work_dir="/srv/shared/"),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data["work_dir"], "/srv/shared")
+
+        for candidate in ("/srv/shared/", "/srv/shared", "/srv/./shared/"):
+            dup = self.client.post(
+                f"{self.base}/pipelines/",
+                self.make_payload(
+                    name="尾斜杠绕过",
+                    project=self.project_b.id,
+                    work_dir=candidate,
+                ),
+                format="json",
+            )
+            self.assertEqual(dup.status_code, 409, (candidate, dup.data))
+            self.assertEqual(dup.data["code"], "WORK_DIR_CONFLICT")
+
+        # 历史遗留未归一化数据同样能被识别
+        Pipeline.objects.filter(pk=resp.data["id"]).update(work_dir="/srv/legacy/")
+        legacy_dup = self.client.post(
+            f"{self.base}/pipelines/",
+            self.make_payload(
+                name="撞历史目录",
+                project=self.project_b.id,
+                work_dir="/srv/legacy",
+            ),
+            format="json",
+        )
+        self.assertEqual(legacy_dup.status_code, 409, legacy_dup.data)
+
+    def test_start_deployment_workdir_busy_matches_trailing_slash_variants(self):
+        from apps.common.exceptions import ApiError
+
+        p1 = Pipeline.objects.create(
+            team=self.team,
+            project=self.project_a,
+            name="目录A",
+            work_dir="/srv/race/",
+            default_branch="master",
+            production_branch="master",
+            stages=[{"key": "s1", "type": "shell", "command": "echo 1"}],
+        )
+        p2 = Pipeline.objects.create(
+            team=self.team,
+            project=self.project_b,
+            name="目录B",
+            work_dir="/srv/race",
+            default_branch="master",
+            production_branch="master",
+            stages=[{"key": "s1", "type": "shell", "command": "echo 2"}],
+        )
+        Deployment.objects.create(
+            team=self.team,
+            project=self.project_a,
+            pipeline=p1,
+            pipeline_name=p1.name,
+            branch="master",
+            status=Deployment.STATUS_RUNNING,
+        )
+        # 让活动任务的 project 快照为空，确保只由 workdir_q（而非 project_q）触发互斥
+        Deployment.objects.filter(pipeline=p1).update(project_id=None)
+        from apps.delivery.models import work_dir_variants
+
+        self.assertEqual(work_dir_variants("/srv/race"), ["/srv/race", "/srv/race/"])
+        with self.assertRaises(ApiError) as ctx:
+            runner.start_deployment(p2, "master", self.user)
+        self.assertEqual(ctx.exception.http_status, 409)
+        self.assertEqual(ctx.exception.code, "DEPLOY_BUSY")
+        self.assertEqual(ctx.exception.detail.get("scope"), "work_dir")

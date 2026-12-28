@@ -233,16 +233,28 @@ def apply_capabilities(stages, capabilities):
         kind = str(row.get("type") or "shell").lower()
         cmd = str(row.get("command") or "")
         is_engine_stage = "{script}" in cmd or "deploy.sh" in cmd
-        if caps.get("manages_git") and not is_engine_stage and (
-            key in ("pull", "checkout", "fetch") or cmd.strip().startswith("git ")
-        ):
+        is_git_dup = bool(
+            caps.get("manages_git")
+            and not is_engine_stage
+            and (key in ("pull", "checkout", "fetch") or cmd.strip().startswith("git "))
+        )
+        is_health_dup = bool(
+            caps.get("manages_health_check")
+            and not is_engine_stage
+            and (kind == "http" or key == "health")
+        )
+        yielded = bool(row.get("yielded_by_capability"))
+        should_yield = is_git_dup or is_health_dup
+        if should_yield and (yielded or row.get("enabled") is not False):
             row["enabled"] = False
-            notes.append(f"已停用「{row.get('name') or key}」：部署引擎负责拉取代码")
-        if caps.get("manages_health_check") and not is_engine_stage and (
-            kind == "http" or key == "health"
-        ):
-            row["enabled"] = False
-            notes.append(f"已停用「{row.get('name') or key}」：部署引擎负责健康检查")
+            row["yielded_by_capability"] = True
+            reason = "部署引擎负责拉取代码" if is_git_dup else "部署引擎负责健康检查"
+            notes.append(f"已停用「{row.get('name') or key}」：{reason}")
+        elif not should_yield and yielded:
+            # 仅恢复「因能力让位而停用」的阶段；用户手动停用的阶段保持 enabled=False
+            row["enabled"] = True
+            row.pop("yielded_by_capability", None)
+            notes.append(f"已恢复「{row.get('name') or key}」：当前引擎不再接管该步骤")
         rows.append(row)
     auto_rollback = None
     if caps.get("manages_rollback"):
@@ -592,14 +604,23 @@ def _sftp_write(sftp, remote_path, content, mode=0o644):
     sftp.chmod(remote_path, mode)
 
 
-def _create_backup(shell, existing_paths, new_paths):
+def _create_backup(
+    shell,
+    existing_paths,
+    new_paths,
+    previous_binding=None,
+    previous_skill_digest="",
+):
     all_paths = list(dict.fromkeys(list(existing_paths) + list(new_paths)))
     states = _remote_states(shell, all_paths)
     backup_dir = f"{managed_dir(shell.server)}/backups/{timezone.now().strftime('%Y%m%d-%H%M%S-%f')}"
+    binding_json = json.dumps(previous_binding or None, ensure_ascii=False)
     script_lines = [
         f"mkdir -p {_q(backup_dir + '/files')}",
         f": > {_q(backup_dir + '/manifest.txt')}",
         f": > {_q(backup_dir + '/created.txt')}",
+        f"printf '%s\\n' {_q(binding_json)} > {_q(backup_dir + '/binding.json')}",
+        f"printf '%s\\n' {_q(previous_skill_digest or '')} > {_q(backup_dir + '/skill_digest.txt')}",
     ]
     backed = []
     created = []
@@ -640,7 +661,11 @@ def _verify_entry(shell, script, targets, mode):
                 break
     results.append({"name": "capabilities", "exit_code": code, "ok": code == 0, "tail": (out or "")[-600:]})
 
-    doctor_args = f" --target {_q(targets[0]['name'])}" if targets else ""
+    doctor_args = (
+        f" --target {_q(targets[0]['name'])}"
+        if (targets and mode != "existing")
+        else ""
+    )
     code_d, out_d = shell.capture(f"bash {_q(script)} doctor{doctor_args} 2>&1", timeout=60)
     results.append(
         {
@@ -766,11 +791,14 @@ def upload(server, options=None):
                 # backup / overwrite 都会先备份再覆盖（backup 与 overwrite 区别仅在于语义确认）
                 pass
 
-        if preserve_entry and mode == "builtin":
-            # 保留现场自定义入口：不改它的内容，也不写一份它不会读的 target 配置冒充生效
+        if preserve_entry:
+            # 保留现场自定义入口：它不是薄分发器，不读 deploy.conf/targets/*.conf，
+            # 也不一定支持 --target；统一退化为 existing 直接绑定原脚本。
             effective_mode = "existing"
             bound_script = cur_entry
             effective_custom = ""
+            targets = []
+            target_files = {}
         else:
             effective_mode = mode
             bound_script = existing_script if mode == "existing" else cur_entry
@@ -804,62 +832,65 @@ def upload(server, options=None):
                     shell,
                     [p for p in write_paths if states.get(p, {}).get("exists")],
                     [p for p in write_paths if not states.get(p, {}).get("exists")],
+                    previous_binding=(server.facts or {}).get("deploy_binding"),
+                    previous_skill_digest=server.skill_digest or "",
                 )
 
-            sftp = shell.client.open_sftp()
-            remote_dirs = {
-                server.deploy_dir.rstrip("/"),
-                managed_dir(server) + "/engine/scripts",
-                targets_dir(server),
-            }
-
-            def ensure_dir(path):
-                current = ""
-                for part in path.strip("/").split("/"):
-                    current += "/" + part
-                    try:
-                        sftp.stat(current)
-                    except OSError:
-                        sftp.mkdir(current)
-
-            for directory in sorted(remote_dirs):
-                ensure_dir(directory)
-
-            if effective_mode == "builtin" and managed_engine in write_paths:
-                _sftp_write(
-                    sftp,
-                    managed_engine,
-                    deploy_local.read_bytes(),
-                    mode=0o755,
-                )
-                uploaded.append(managed_engine)
-
-            if not preserve_entry:
-                _sftp_write(sftp, cur_entry, entry_local.read_bytes(), mode=0o755)
-                uploaded.append(cur_entry)
-
-                caps_override = options.get("capabilities")
-                entry_conf = {
-                    "ENGINE": effective_mode,
-                    "PLATFORM_ENGINE": managed_engine,
-                    "CUSTOM_ENGINE": effective_custom,
-                    "CUSTOM_RAW_ARGS": "0",
-                    "TARGETS_DIR": targets_dir(server),
+            if write_paths:
+                sftp = shell.client.open_sftp()
+                remote_dirs = {
+                    server.deploy_dir.rstrip("/"),
+                    managed_dir(server) + "/engine/scripts",
+                    targets_dir(server),
                 }
-                caps = capabilities_for_mode(effective_mode, caps_override)
-                entry_conf["CAP_MANAGES_GIT"] = "true" if caps["manages_git"] else "false"
-                entry_conf["CAP_MANAGES_ROLLBACK"] = "true" if caps["manages_rollback"] else "false"
-                entry_conf["CAP_MANAGES_HEALTH_CHECK"] = "true" if caps["manages_health_check"] else "false"
-                _sftp_write(sftp, conf_target, _conf_lines(entry_conf), mode=0o644)
-                uploaded.append(conf_target)
 
-            for item in targets:
-                path = target_files[item["name"]]
-                _sftp_write(sftp, path, target_conf_text(item), mode=0o644)
-                if path not in uploaded:
-                    uploaded.append(path)
-            sftp.close()
-            sftp = None
+                def ensure_dir(path):
+                    current = ""
+                    for part in path.strip("/").split("/"):
+                        current += "/" + part
+                        try:
+                            sftp.stat(current)
+                        except OSError:
+                            sftp.mkdir(current)
+
+                for directory in sorted(remote_dirs):
+                    ensure_dir(directory)
+
+                if effective_mode == "builtin" and managed_engine in write_paths:
+                    _sftp_write(
+                        sftp,
+                        managed_engine,
+                        deploy_local.read_bytes(),
+                        mode=0o755,
+                    )
+                    uploaded.append(managed_engine)
+
+                if not preserve_entry:
+                    _sftp_write(sftp, cur_entry, entry_local.read_bytes(), mode=0o755)
+                    uploaded.append(cur_entry)
+
+                    caps_override = options.get("capabilities")
+                    entry_conf = {
+                        "ENGINE": effective_mode,
+                        "PLATFORM_ENGINE": managed_engine,
+                        "CUSTOM_ENGINE": effective_custom,
+                        "CUSTOM_RAW_ARGS": "0",
+                        "TARGETS_DIR": targets_dir(server),
+                    }
+                    caps = capabilities_for_mode(effective_mode, caps_override)
+                    entry_conf["CAP_MANAGES_GIT"] = "true" if caps["manages_git"] else "false"
+                    entry_conf["CAP_MANAGES_ROLLBACK"] = "true" if caps["manages_rollback"] else "false"
+                    entry_conf["CAP_MANAGES_HEALTH_CHECK"] = "true" if caps["manages_health_check"] else "false"
+                    _sftp_write(sftp, conf_target, _conf_lines(entry_conf), mode=0o644)
+                    uploaded.append(conf_target)
+
+                for item in targets:
+                    path = target_files[item["name"]]
+                    _sftp_write(sftp, path, target_conf_text(item), mode=0o644)
+                    if path not in uploaded:
+                        uploaded.append(path)
+                sftp.close()
+                sftp = None
 
         verified, capabilities, verification = _verify_entry(
             shell, bound_script, targets, effective_mode
@@ -913,7 +944,11 @@ def upload(server, options=None):
             "untouched": [legacy] if states.get(legacy, {}).get("exists") else [],
             "targets": targets,
             "command_template": command_for_target(
-                bound_script, targets[0]["name"] if targets else "", "all"
+                bound_script,
+                targets[0]["name"]
+                if (effective_mode in ("builtin", "custom") and targets)
+                else "",
+                "all",
             ),
             "capabilities_hint": capabilities,
         }
@@ -927,12 +962,22 @@ def upload(server, options=None):
         shell.close()
 
 
+def _sftp_read_text(sftp, path):
+    try:
+        with sftp.open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return None
+    return data.decode("utf-8") if isinstance(data, bytes) else str(data)
+
+
 def rollback(server):
-    """回滚到最近一次下发前的备份快照。"""
+    """回滚到最近一次下发前的备份快照（含新建文件清理与绑定元数据恢复）。"""
 
     binding = (server.facts or {}).get("deploy_binding") or {}
     backup_dir = str(binding.get("backup_dir") or "")
-    allowed_prefix = f"{server.deploy_dir.rstrip('/')}/.collab/backups/"
+    deploy_root = server.deploy_dir.rstrip("/")
+    allowed_prefix = f"{deploy_root}/.collab/backups/"
     if not backup_dir.startswith(allowed_prefix) or ".." in backup_dir:
         raise DeployScriptError("当前服务器没有可回滚的平台下发备份")
 
@@ -942,6 +987,7 @@ def rollback(server):
         restore = f"""
 set -u
 B={_q(backup_dir)}
+ROOT={_q(deploy_root)}
 [ -d "$B/files" ] || {{ echo '备份目录不存在'; exit 1; }}
 if [ -f "$B/manifest.txt" ]; then
   while IFS= read -r target; do
@@ -953,29 +999,73 @@ if [ -f "$B/manifest.txt" ]; then
     fi
   done < "$B/manifest.txt"
 fi
+if [ -f "$B/created.txt" ]; then
+  while IFS= read -r target; do
+    [ -n "$target" ] || continue
+    case "$target" in "$ROOT"/*) ;; *) continue ;; esac
+    case "$target" in *..*) continue ;; esac
+    if [ -f "$target" ]; then
+      rm -f -- "$target" || exit 1
+    fi
+  done < "$B/created.txt"
+fi
 echo ROLLBACK_OK
 """
         code, out = shell.capture(restore, timeout=60)
         if code != 0 or "ROLLBACK_OK" not in (out or ""):
             raise DeployScriptError(f"回滚备份失败（exit={code}）：{out[-200:]}")
 
-        # 重新确认入口可用性，刷新绑定指纹与自校验状态
-        entry_script = binding.get("script") or entry_path(server)
-        states = _remote_states(shell, [entry_script])
-        verified = bool(states.get(entry_script, {}).get("exists"))
         facts = dict(server.facts or {})
+        skill_digest = server.skill_digest
+        restored_binding = None
+        sftp = shell.client.open_sftp()
+        try:
+            binding_raw = _sftp_read_text(sftp, f"{backup_dir}/binding.json")
+            digest_raw = _sftp_read_text(sftp, f"{backup_dir}/skill_digest.txt")
+        finally:
+            sftp.close()
+        if digest_raw is not None:
+            skill_digest = digest_raw.strip()
+        if binding_raw is not None:
+            try:
+                parsed = json.loads(binding_raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and parsed:
+                restored_binding = parsed
+                facts["deploy_binding"] = restored_binding
+            else:
+                facts.pop("deploy_binding", None)
+        else:
+            restored_binding = {
+                **binding,
+                "rolled_back_from": backup_dir,
+            }
+            facts["deploy_binding"] = restored_binding
+
+        # 用恢复后的绑定入口重新自校验，而不是检查下发前的入口
+        entry_script = (restored_binding or {}).get("script") or entry_path(server)
+        restored_mode = (restored_binding or {}).get("mode") or "existing"
+        restored_targets = (restored_binding or {}).get("targets") or []
+        states = _remote_states(shell, [entry_script])
+        exists = bool(states.get(entry_script, {}).get("exists"))
+        if exists and restored_mode == "builtin":
+            verified, _, _ = _verify_entry(
+                shell, entry_script, restored_targets, restored_mode
+            )
+        else:
+            verified = exists
         facts["DEPLOY_SCRIPT"] = "yes" if verified else "no"
-        binding = {**binding, "verified": verified, "rolled_back_from": backup_dir}
-        facts["deploy_binding"] = binding
         server.facts = facts
-        server.save(update_fields=["facts"])
+        server.skill_digest = skill_digest
+        server.save(update_fields=["facts", "skill_digest"])
         return {
-            "ok": verified,
+            "ok": verified or restored_mode == "existing",
             "verified": verified,
             "rolled_back": True,
             "restored_from": backup_dir,
             "script": entry_script,
-            "mode": binding.get("mode", "builtin"),
+            "mode": restored_mode,
             "files": [entry_script],
         }
     finally:

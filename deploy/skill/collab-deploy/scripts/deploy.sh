@@ -862,10 +862,16 @@ esac
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --target|--target-conf|--config) shift 2 ;;
+    --target|--target-conf|--config)
+      [ $# -ge 2 ] || { printf '[error] 参数 %s 缺少取值\n' "$1" >&2; exit 2; }
+      shift 2 ;;
     --target=*|--target-conf=*|--config=*) shift ;;
-    --branch) BRANCH="${2:-}"; shift 2 ;;
-    --stable) STABLE_BRANCH="${2:-main}"; shift 2 ;;
+    --branch)
+      [ $# -ge 2 ] || { printf '[error] 参数 %s 缺少取值\n' "$1" >&2; exit 2; }
+      BRANCH="${2:-}"; shift 2 ;;
+    --stable)
+      [ $# -ge 2 ] || { printf '[error] 参数 %s 缺少取值\n' "$1" >&2; exit 2; }
+      STABLE_BRANCH="${2:-main}"; shift 2 ;;
     --no-migrate) NO_MIGRATE=1; shift ;;
     --skip-install) SKIP_INSTALL=1; shift ;;
     --skip-health) SKIP_HEALTH=1; shift ;;
