@@ -1,8 +1,8 @@
-from unittest.mock import patch
+"""主分支同步与分支记录的单元测试。"""
 
+from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase
-
 from apps.code import sync_service
 from apps.code.models import CodeBranch
 from apps.stories.models import Project

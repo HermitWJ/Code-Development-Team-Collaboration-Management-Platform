@@ -60,6 +60,7 @@ backend/
   manage.py  requirements.txt  .env.example
   seed_demo.py            本地演示数据
   smoke_test.py           端到端验收（38 组检查）
+  test/                   单元测试（按 app 分子目录、按主题拆成 test_*.py）
   config/                 settings / urls / wsgi / asgi
   apps/common/            权限类、异常、查询隔离、分页
   apps/accounts/          登录 / 注册（邀请链接、邮箱验证码）/ 当前用户 / 退出 / 用户搜索
@@ -126,6 +127,7 @@ pip install -r requirements.txt
 export DB_ENGINE=sqlite
 python manage.py migrate
 python seed_demo.py
+python manage.py test
 python smoke_test.py
 python manage.py runserver 127.0.0.1:8000
 
@@ -275,6 +277,7 @@ python manage.py runserver 127.0.0.1:8000
 | 检查 | 结果 |
 | --- | --- |
 | `python manage.py check` | 0 issues |
+| `python manage.py test` | 77 个单测全通过（统一放在 `backend/test/`） |
 | `python manage.py makemigrations --check` + `migrate` | 无待生成迁移；7 个 app 建表成功 |
 | `python smoke_test.py` | 81 组全通过：发号、状态机、验收两步、评审角色、门禁、双待办、通知、分支同步、webhook 验签、流水线白名单/串行/增量日志/失败回退、服务器凭据与绑定等 |
 | `npm run build` | 成功，132 modules，JS 约 420 KB / CSS 约 186 KB |
