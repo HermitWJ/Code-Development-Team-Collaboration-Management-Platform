@@ -13,6 +13,7 @@ import base64
 import hashlib
 import hmac
 import io
+import re
 import shlex
 import socket
 import time
