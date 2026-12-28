@@ -160,6 +160,7 @@ def _scan_lines(path, rows, findings):
             and not id_from_object
             and not str(path).endswith(("smoke_test.py", "tests.py"))
             and "/tests/" not in str(path)
+            and "/test/" not in str(path)
             and not TEAM_FILTER.search(_next_lines(rows, line_no))
         ):
             findings.append(

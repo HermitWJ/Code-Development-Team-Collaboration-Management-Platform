@@ -1,8 +1,8 @@
-from unittest.mock import patch
+"""审批通过后停止 AI 评审的单元测试。"""
 
+from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase
-
 from apps.ai_review.models import AIReviewRun
 from apps.ai_review.service import cancel_for_approval, enqueue_refresh, run_pending
 from apps.code.models import ChangeSet, CodeReview
