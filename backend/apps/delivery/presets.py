@@ -113,7 +113,7 @@ STAGE_PRESETS = [
             "key": "engine",
             "name": "调用部署引擎",
             "type": "shell",
-            "command": "bash {script} --branch {branch}",
+            "command": "bash {script} all --branch {branch}",
             "timeout": 1800,
         },
     },
