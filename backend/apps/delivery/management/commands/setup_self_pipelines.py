@@ -17,11 +17,32 @@ class Command(BaseCommand):
         parser.add_argument("--branch", default="main")
         parser.add_argument("--repo-url", default="")
         parser.add_argument("--force", action="store_true")
+        parser.add_argument("--project-slug", default="", help="绑定到指定项目 slug，缺省匹配仓库或首个项目")
 
     def handle(self, *args, **options):
         team = Team.objects.filter(slug=options["team_slug"].upper()).first()
         if team is None:
             raise CommandError(f"团队不存在：{options['team_slug']}")
+
+        from apps.stories.models import Project
+
+        project = None
+        if options["project_slug"]:
+            project = Project.objects.filter(team=team, slug=options["project_slug"]).first()
+            if project is None:
+                raise CommandError(f"项目不存在：{options['project_slug']}")
+        elif options["repo_url"]:
+            project = Project.objects.filter(team=team, repo_url=options["repo_url"]).first()
+        if project is None:
+            project = Project.objects.filter(team=team).order_by("id").first()
+        if project is None:
+            project = Project.objects.create(
+                team=team,
+                slug="PLATFORM",
+                name="协作平台自部署",
+                repo_url=options["repo_url"] or "",
+                main_branch=options["branch"] or "main",
+            )
 
         specs = [
             {
@@ -44,7 +65,7 @@ class Command(BaseCommand):
         for spec in specs:
             payload = {
                 "team": team,
-                "project": None,
+                "project": project,
                 "server": None,
                 "name": spec["name"],
                 "environment": spec["environment"],
@@ -70,7 +91,7 @@ class Command(BaseCommand):
                 ],
                 "created_by": team.owner,
             }
-            pipeline = Pipeline.objects.filter(team=team, name=spec["name"]).first()
+            pipeline = Pipeline.objects.filter(team=team, project=project, name=spec["name"]).first()
             if pipeline is None:
                 Pipeline.objects.create(**payload)
                 created += 1

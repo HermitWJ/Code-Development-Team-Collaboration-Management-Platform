@@ -7,7 +7,7 @@
 安全边界：
 - 命令来自流水线配置（团队管理员维护），请求只能传分支；
 - 分支先过字符集校验，再过白名单；
-- 同一团队同一时刻只允许一个部署任务（服务端串行）。
+- 同一项目或同一检出工作目录同一时刻只允许一个部署任务；不同项目互不阻塞。
 """
 
 import os
@@ -27,7 +27,8 @@ from django.utils import timezone
 
 from apps.common.exceptions import ApiError
 from apps.delivery.models import Deployment, Pipeline
-from apps.delivery.remote import RemoteShell, skill_digest, upload_skill
+from apps.delivery import deploy_script
+from apps.delivery.remote import RemoteShell
 from apps.notifications.events import EVENT_DEPLOY_FAILED
 from apps.notifications.services import notify
 
@@ -119,12 +120,16 @@ def read_log(deployment, offset=0, limit=LOG_READ_LIMIT):
 
 def _pipeline_vars(pipeline, deployment):
     server = pipeline.server if pipeline.server_id else None
+    binding = ((server.facts or {}).get("deploy_binding") or {}) if server else {}
+    script = pipeline.engine_script or binding.get("script") or ""
     return {
         "branch": deployment.branch,
         "stable_branch": pipeline.production_branch,
         "work_dir": pipeline.work_dir,
         "repo_url": pipeline.repo_url,
-        "script": pipeline.engine_script,
+        "script": script,
+        "target": getattr(pipeline, "deploy_target", "") or "",
+        "deploy_target": getattr(pipeline, "deploy_target", "") or "",
         "pipeline": pipeline.name,
         "environment": pipeline.environment,
         "health_check_url": pipeline.health_check_url,
@@ -219,18 +224,18 @@ def _capture_commit(deployment, work_dir, before=False, remote=None):
 # 启动
 # --------------------------------------------------------------------------- #
 
-def _reap_stale(team_id):
-    """进程重启/被杀会留下 queued/running 的僵尸记录，超过整体时限就判失败。
-
-    只处理「明显超过单次部署上限」的记录，避免误杀另一个 worker 上正常执行的任务。
-    """
+def _reap_stale(team_id, project_id=None):
+    """只清理对应项目里明显超时的僵尸记录，不误伤其它项目的任务。"""
     timeout = int(getattr(settings, "DELIVERY_RUN_TIMEOUT", 1800))
     deadline = timezone.now() - timedelta(seconds=timeout + 600)
-    Deployment.objects.filter(
+    queryset = Deployment.objects.filter(
         team_id=team_id,
         status__in=Deployment.ACTIVE_STATUSES,
         created_at__lt=deadline,
-    ).update(
+    )
+    if project_id is not None:
+        queryset = queryset.filter(project_id=project_id)
+    queryset.update(
         status=Deployment.STATUS_FAILED,
         error_message="执行器中断，按超时判定为失败",
         finished_at=timezone.now(),
@@ -275,29 +280,51 @@ def start_deployment(pipeline, branch, user, trigger=Deployment.TRIGGER_MANUAL,
             "目标服务器还没有配置私钥或密码，请先在「服务器配置」里补充",
         )
 
+    if not pipeline.project_id:
+        raise ApiError(400, "PROJECT_REQUIRED", "流水线必须绑定项目后才能发布")
+
     stages = [dict(stage) for stage in pipeline.stages]
 
-    _reap_stale(pipeline.team_id)
+    _reap_stale(pipeline.team_id, project_id=pipeline.project_id)
+
+    from django.db.models import Q
+
+    from apps.stories.models import Project
 
     with transaction.atomic():
-        # 行锁把「检查是否忙 → 建任务」变成原子的，避免两个请求同时通过检查
-        from apps.teams.models import Team
-
-        Team.objects.select_for_update().filter(pk=pipeline.team_id).first()
-        busy = Deployment.objects.filter(
+        # 锁粒度收敛到当前项目：不同项目的发布互不等待，同项目仍能串行准入
+        Project.objects.select_for_update().filter(pk=pipeline.project_id).first()
+        active = Deployment.objects.filter(
             team_id=pipeline.team_id, status__in=Deployment.ACTIVE_STATUSES
-        ).first()
-        if busy is not None:
+        )
+        project_q = Q(project_id=pipeline.project_id) | Q(
+            pipeline__project_id=pipeline.project_id
+        )
+        workdir_q = Q(
+            pipeline__server_id=pipeline.server_id,
+            pipeline__work_dir=pipeline.work_dir,
+        )
+        busy_project = active.filter(project_q).first()
+        if busy_project is not None:
             raise ApiError(
                 409,
                 "DEPLOY_BUSY",
-                "已有部署任务正在执行，请等待其结束",
-                {"deployment_id": busy.id},
+                "当前项目已有部署任务正在执行，请等待其结束",
+                {"deployment_id": busy_project.id, "scope": "project"},
+            )
+        busy_dir = active.filter(workdir_q).first()
+        if busy_dir is not None:
+            raise ApiError(
+                409,
+                "DEPLOY_BUSY",
+                "目标工作目录正被其它流水线部署占用，请等待其结束",
+                {"deployment_id": busy_dir.id, "scope": "work_dir"},
             )
 
         deployment = Deployment.objects.create(
             team_id=pipeline.team_id,
             pipeline=pipeline,
+            project_id=pipeline.project_id,
             pipeline_name=pipeline.name,
             environment=pipeline.environment,
             project_name=pipeline.project.name if pipeline.project else "",
@@ -377,34 +404,61 @@ def execute_deployment(deployment_id):
     _execute(deployment_id)
 
 
-def _sync_skill(writer, server):
-    """部署前对齐目标机上的部署脚本。
+def _sync_skill(writer, server, pipeline=None):
+    """部署前对齐平台托管的内置引擎；自定义入口绝不自动覆盖。"""
 
-    远端脚本是下发时的快照：管理员改完脚本忘了点「下发部署脚本」，用户下次发布
-    跑的仍是旧脚本，报错还会指向旧逻辑。这里按内容指纹比对，不一致就重下发。
-    """
+    binding = (server.facts or {}).get("deploy_binding") or {}
+    mode = binding.get("mode")
+    if mode in ("custom", "existing"):
+        writer.write(f"[ok] 使用已绑定部署入口：{binding.get('script') or '-'}（跳过自动下发）")
+        return
+
+    script_in_use = (pipeline.engine_script if pipeline else "") or binding.get("script") or ""
+    deploy_dir = (server.deploy_dir or "").rstrip("/")
+    managed_paths = {
+        f"{deploy_dir}/deploy.sh",
+        f"{deploy_dir}/.collab/engine/scripts/deploy.sh",
+        f"{deploy_dir}/skill/collab-deploy/scripts/deploy.sh",
+    }
+    if script_in_use and script_in_use not in managed_paths:
+        writer.write(f"[ok] 使用流水线指定的脚本 {script_in_use}，跳过平台脚本自动同步")
+        return
+    if not mode and not server.skill_digest:
+        # 从未通过平台托管过的机器，不擅自往 deploy.sh 写文件
+        writer.write("[info] 服务器未绑定平台托管部署脚本，跳过自动同步")
+        return
+
     try:
-        digest = skill_digest()
-    except Exception as exc:  # noqa: BLE001 - 读不到脚本不该挡住本次发布
+        digest = deploy_script.managed_engine_digest()
+    except Exception as exc:  # noqa: BLE001
         writer.write(f"[warn] 计算部署脚本指纹失败，跳过同步：{exc}")
         return
     if not digest:
-        writer.write("[warn] 平台侧找不到部署脚本目录，跳过同步")
+        writer.write("[warn] 平台侧找不到部署脚本，跳过同步")
         return
-    if digest == (server.skill_digest or ""):
-        writer.write(f"[ok] 部署脚本已是最新（{digest[:8]}）")
-        return
-    writer.write(
-        f"[info] 部署脚本版本不一致（{server.skill_digest[:8] or '未下发'} → {digest[:8]}），正在下发 …"
+    current_digest = binding.get("engine_digest") or (
+        server.skill_digest if mode != "builtin" else server.skill_digest
     )
-    try:
-        upload_skill(server)
-    except Exception as exc:  # noqa: BLE001 - 下发失败沿用旧脚本，由阶段结果决定成败
-        writer.write(f"[warn] 下发部署脚本失败，本次沿用目标机上的旧脚本：{exc}")
+    if digest == (server.skill_digest or "") or digest == (binding.get("engine_digest") or ""):
+        writer.write(f"[ok] 部署引擎已是最新（{digest[:8]}）")
         return
-    server.skill_digest = digest
-    server.save(update_fields=["skill_digest"])
-    writer.write("[ok] 部署脚本已更新")
+    writer.write(f"[info] 部署引擎版本不一致（{str(current_digest or '')[:8] or '未下发'} → {digest[:8]}），同步托管引擎 …")
+    try:
+        if mode == "builtin":
+            deploy_script.sync_builtin_engine(server)
+            new_binding = {**binding, "engine_digest": digest}
+            facts = dict(server.facts or {})
+            facts["deploy_binding"] = new_binding
+            server.facts = facts
+            server.save(update_fields=["facts"])
+        else:
+            # 历史服务器未使用薄分发器：不静默覆盖自定义脚本，提示显式下发
+            writer.write("[warn] 服务器使用历史脚本布局，为避免覆盖自定义内容已跳过自动同步；请在「服务器配置」重新下发")
+            return
+    except Exception as exc:  # noqa: BLE001
+        writer.write(f"[warn] 同步托管部署引擎失败，本次沿用远端现有脚本：{exc}")
+        return
+    writer.write("[ok] 托管部署引擎已更新")
 
 
 def _run(deployment):
@@ -420,6 +474,10 @@ def _run(deployment):
     writer.write(f"操作人   : {deployment.operator_name or '-'}")
     writer.write(f"开始时间 : {_now_iso()}")
     writer.write(f"工作目录 : {pipeline.work_dir if pipeline else '-'}")
+    if pipeline and getattr(pipeline, "deploy_target", ""):
+        writer.write(f"部署目标 : {pipeline.deploy_target}")
+    if pipeline and pipeline.project:
+        writer.write(f"所属项目 : {pipeline.project.name}（ID {pipeline.project_id}）")
     if deployment.executor == Deployment.EXECUTOR_SSH:
         writer.write(
             f"执行位置 : {deployment.server_name or '（服务器已删除）'} · SSH 远程"
@@ -448,7 +506,7 @@ def _run(deployment):
             remote = RemoteShell(server)
             remote.connect()
             writer.write(f"[ok] SSH 已连接（{remote.fingerprint}）")
-            _sync_skill(writer, server)
+            _sync_skill(writer, server, pipeline=pipeline)
 
         _capture_commit(deployment, pipeline.work_dir, before=True, remote=remote)
         values = _pipeline_vars(pipeline, deployment)
@@ -483,6 +541,14 @@ def _run(deployment):
             _save_states(deployment, states)
 
             name = state.get("name") or f"阶段 {index + 1}"
+            if stage.get("enabled") is False:
+                _mark_stage(state, "skipped")
+                state["exit_code"] = 0
+                state["started_at"] = state["finished_at"] = _now_iso()
+                _save_states(deployment, states)
+                writer.write("")
+                writer.write(f"--- [{index + 1}/{len(states)}] {name}（引擎能力接管，已让位跳过）")
+                continue
             kind = (stage.get("type") or "shell").lower()
             command = render_template(stage.get("command") or "", values)
             timeout = int(stage.get("timeout") or STAGE_TIMEOUT_DEFAULT)
@@ -717,6 +783,7 @@ def _run_shell(writer, deployment, command, workdir, timeout, remote=None):
         "GIT_TERMINAL_PROMPT": "0",
         "DEPLOY_TASK": str(deployment.id),
         "DEPLOY_BRANCH": deployment.branch,
+        "DEPLOY_PROJECT_ID": str(deployment.project_id or ""),
         "DEPLOY_OPERATOR": deployment.operator_name or "",
         "DEPLOY_STABLE_BRANCH": deployment.pipeline.production_branch
         if deployment.pipeline
@@ -755,7 +822,10 @@ def _run_shell(writer, deployment, command, workdir, timeout, remote=None):
 
     env = dict(os.environ)
     env.update(base_env)
-    cwd = workdir if workdir and Path(workdir).is_dir() else None
+    if workdir and not Path(workdir).is_dir():
+        writer.write(f"[error] 本机工作目录不存在：{workdir}（拒绝回落到平台目录执行命令）")
+        return 97
+    cwd = workdir if workdir else None
     popen_kwargs = {
         "shell": True,
         "cwd": str(cwd) if cwd else None,
