@@ -13,12 +13,14 @@ import {
   formatDuration,
   formatTime,
 } from '../../config/constants'
+import { useProjectStore } from '../../stores/project'
 import { useTeamStore } from '../../stores/team'
 import { useToastStore } from '../../stores/toast'
 
 const route = useRoute()
 const router = useRouter()
 const team = useTeamStore()
+const project = useProjectStore()
 const toast = useToastStore()
 
 const teamId = computed(() => Number(route.params.teamId) || 0)
@@ -60,10 +62,18 @@ function envLabel(env) {
 
 async function load({ keepSelection = true } = {}) {
   if (!teamId.value) return
+  if (!project.currentProjectId) {
+    pipelines.value = []
+    servers.value = []
+    selectedId.value = null
+    detail.value = null
+    summary.value = { total: 0, enabled: 0, running: 0, failed_last: 0 }
+    return
+  }
   loading.value = true
   try {
     const [data, serverData] = await Promise.all([
-      deliveryApi.pipelines(teamId.value),
+      deliveryApi.pipelines(teamId.value, { project_id: project.currentProjectId }),
       deliveryApi.servers(teamId.value),
     ])
     pipelines.value = data.results || []
@@ -90,7 +100,9 @@ async function loadDetail() {
   }
   detailLoading.value = true
   try {
-    detail.value = await deliveryApi.pipeline(teamId.value, selectedId.value)
+    detail.value = await deliveryApi.pipeline(teamId.value, selectedId.value, {
+      project_id: project.currentProjectId,
+    })
   } catch (err) {
     toast.notify(err.message, { tone: 'error' })
   } finally {
@@ -99,7 +111,7 @@ async function loadDetail() {
 }
 
 async function syncProjectBranches() {
-  const projectId = current.value?.project_id
+  const projectId = current.value?.project_id || current.value?.project
   if (!projectId) {
     toast.notify('当前流水线没有绑定项目，无法同步分支', { tone: 'error' })
     return
@@ -146,6 +158,7 @@ async function toggleEnabled() {
   try {
     await deliveryApi.updatePipeline(teamId.value, current.value.id, {
       enabled: !current.value.enabled,
+      project_id: project.currentProjectId,
     })
     toast.notify(current.value.enabled ? '流水线已停用' : '流水线已启用')
     await load()
@@ -162,7 +175,9 @@ async function removePipeline() {
     return
   }
   try {
-    await deliveryApi.removePipeline(teamId.value, current.value.id)
+    await deliveryApi.removePipeline(teamId.value, current.value.id, {
+      project_id: project.currentProjectId,
+    })
     toast.notify('流水线已删除')
     selectedId.value = null
     await load({ keepSelection: false })
@@ -188,15 +203,19 @@ function openRecord(id) {
   router.push({
     name: 'deployments',
     params: { teamId: teamId.value },
-    query: { open: id },
+    query: { open: id, project_id: project.currentProjectId },
   })
 }
 
 onMounted(load)
-watch(team.epoch, () => {
-  selectedId.value = null
-  load()
-})
+watch(
+  () => [team.epoch, project.epoch],
+  () => {
+    selectedId.value = null
+    detail.value = null
+    load()
+  }
+)
 </script>
 
 <template>
@@ -206,7 +225,7 @@ watch(team.epoch, () => {
         <nav class="u-label page__crumb">协作平台 / 交付部署 / 流水线</nav>
         <h1 class="display">流水线</h1>
         <p class="u-muted page__lead">
-          一条流水线对应服务器上的一个可发布单元：选分支、按阶段执行、实时看日志；失败可自动回退。
+          当前项目下的可发布单元：按项目隔离展示与互斥执行，选分支、按阶段发布并实时看日志。
         </p>
       </div>
       <div class="page__head-right">
@@ -235,8 +254,14 @@ watch(team.epoch, () => {
       <button class="btn" @click="load()">重试加载</button>
     </div>
 
+    <div v-else-if="!project.currentProjectId" class="state-block">
+      <div class="state-block__title">还没有选择项目</div>
+      <div class="state-block__desc">流水线按项目隔离。请在顶部下拉选择项目，或到「项目管理」创建。</div>
+      <button class="btn btn--primary" @click="router.push({ name: 'projects', params: { teamId } })">前往项目管理</button>
+    </div>
+
     <div v-else-if="!pipelines.length && !loading" class="state-block">
-      <div class="state-block__title">还没有流水线</div>
+      <div class="state-block__title">当前项目还没有流水线</div>
       <div class="state-block__desc">
         创建第一条流水线，把服务器上的发布命令固化成可审计的阶段。
       </div>
@@ -248,7 +273,7 @@ watch(team.epoch, () => {
     <div v-else class="board">
       <aside class="board__list" data-tour="pipeline-list">
         <div class="board__list-head">
-          <span class="u-label">全部流水线</span>
+          <span class="u-label">{{ project.currentProject?.name || '当前项目' }} · 流水线</span>
           <span class="u-mono">{{ pipelines.length }}</span>
         </div>
         <button
@@ -291,7 +316,7 @@ watch(team.epoch, () => {
                 {{ envLabel(current.environment) }}
               </span>
               <span v-if="!current.enabled" class="detail__off">已停用</span>
-              <span class="u-mono">{{ current.project_name || '未绑定项目' }}</span>
+              <span class="u-mono">{{ current.project_name || project.currentProject?.name || '当前项目' }}</span>
               <span class="u-mono detail__server">
                 {{ current.server_name || '本机执行' }}
               </span>
@@ -382,7 +407,7 @@ watch(team.epoch, () => {
             <h3 class="detail__section-title">最近发布</h3>
             <button
               class="btn btn--sm btn--quiet"
-              @click="router.push({ name: 'deployments', params: { teamId } })"
+              @click="router.push({ name: 'deployments', params: { teamId }, query: { project_id: project.currentProjectId } })"
             >
               查看全部记录 →
             </button>
@@ -426,6 +451,7 @@ watch(team.epoch, () => {
       :pipeline="editing"
       :presets="presets"
       :servers="servers"
+      :default-project-id="project.currentProjectId"
       @close="formOpen = false"
       @saved="onSaved"
     />

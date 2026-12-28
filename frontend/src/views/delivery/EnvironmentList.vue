@@ -2,16 +2,19 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
+import ServerDeployModal from './components/ServerDeployModal.vue'
 import ServerFormModal from './components/ServerFormModal.vue'
 import ServerOnboardingModal from './components/ServerOnboardingModal.vue'
 import ServerReportModal from './components/ServerReportModal.vue'
 import { deliveryApi } from '../../api/delivery'
 import { formatTime } from '../../config/constants'
+import { useProjectStore } from '../../stores/project'
 import { useTeamStore } from '../../stores/team'
 import { useToastStore } from '../../stores/toast'
 
 const route = useRoute()
 const team = useTeamStore()
+const project = useProjectStore()
 const toast = useToastStore()
 
 const teamId = computed(() => Number(route.params.teamId) || 0)
@@ -24,6 +27,7 @@ const loading = ref(false)
 const error = ref('')
 const formOpen = ref(false)
 const guideOpen = ref(false)
+const deployServer = ref(null)
 const editing = ref(null)
 const report = ref(null)
 const busyKey = ref('')
@@ -95,9 +99,6 @@ async function runAction(server, action) {
         install: false,
       })
       report.value = { server, mode: 'bootstrap', result }
-    } else if (action === 'upload') {
-      result = await deliveryApi.uploadSkill(teamId.value, server.id)
-      report.value = { server, mode: 'upload', result }
     }
     await load()
   } catch (err) {
@@ -310,9 +311,10 @@ watch(team.epoch, () => {
             <button
               class="btn btn--sm"
               :disabled="!!busyKey"
-              @click="runAction(server, 'upload')"
+              title="先只读探测服务器拓扑与已有脚本，确认后再下发"
+              @click="deployServer = server"
             >
-              {{ busy(server, 'upload') ? '下发中…' : '下发部署脚本' }}
+              下发部署脚本
             </button>
             <button class="btn btn--sm btn--quiet" @click="openEdit(server)">编辑</button>
             <button
@@ -334,6 +336,15 @@ watch(team.epoch, () => {
       :team-id="teamId"
       @close="guideOpen = false"
       @done="onGuideDone"
+    />
+
+    <ServerDeployModal
+      v-if="deployServer"
+      :team-id="teamId"
+      :server="deployServer"
+      :project-id="project.currentProjectId"
+      @close="deployServer = null"
+      @updated="load"
     />
 
     <ServerFormModal
