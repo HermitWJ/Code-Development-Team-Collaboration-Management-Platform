@@ -322,6 +322,31 @@ def detect_family(facts):
 
 
 def _checks_from_facts(facts, family=None, server=None):
+    binding = ((server.facts or {}).get("deploy_binding") or {}) if server is not None else {}
+    bind_mode = binding.get("mode") or ("managed" if facts.get("SCRIPT_KIND") == "managed" else "custom")
+    is_custom_engine = bind_mode in ("custom", "existing") or (
+        not binding and facts.get("SCRIPT_KIND") == "custom"
+    )
+
+    py_version = facts.get("PYTHON", "none")
+    py_used = facts.get("PYTHON_BIN_USED") or "python3"
+    if py_version in ("", "none"):
+        python_status = "warn" if is_custom_engine else "missing"
+        python_hint = (
+            "自定义引擎未使用系统 Python 时可忽略"
+            if is_custom_engine
+            else "平台内置后端要求 Python 3.10+"
+        )
+    elif facts.get("PYTHON_OK") == "yes":
+        python_status = "ok"
+        python_hint = f"实际解释器：{py_used}（满足 3.10+）"
+    elif is_custom_engine:
+        python_status = "ok"
+        python_hint = f"自定义引擎使用实际解释器 {py_used}，不套用协作平台 3.10+ 要求"
+    else:
+        python_status = "warn" if not binding else "missing"
+        python_hint = f"实际解释器：{py_used}；平台内置后端要求 Python 3.10+"
+
     checks = [
         {
             "key": "os",
@@ -339,24 +364,24 @@ def _checks_from_facts(facts, family=None, server=None):
         },
         {
             "key": "python3",
-            "label": "Python 3",
-            "status": "ok" if facts.get("PYTHON", "none") != "none" else "missing",
-            "value": facts.get("PYTHON", "none"),
-            "hint": "后端运行需要 3.10+",
+            "label": "Python 解释器",
+            "status": python_status,
+            "value": f"{py_version}（{py_used}）" if py_version not in ("", "none") else "none",
+            "hint": python_hint,
         },
         {
             "key": "node",
             "label": "Node.js",
-            "status": "ok" if facts.get("NODE", "none") != "none" else "missing",
+            "status": "ok" if facts.get("NODE", "none") != "none" else ("warn" if is_custom_engine else "missing"),
             "value": facts.get("NODE", "none"),
-            "hint": "前端构建需要 18+（推荐 20）",
+            "hint": "前端构建需要（纯后端目标可忽略）",
         },
         {
             "key": "npm",
             "label": "npm",
-            "status": "ok" if facts.get("NPM", "none") != "none" else "missing",
+            "status": "ok" if facts.get("NPM", "none") != "none" else ("warn" if is_custom_engine else "missing"),
             "value": facts.get("NPM", "none"),
-            "hint": "前端依赖安装",
+            "hint": "前端依赖安装（纯后端目标可忽略）",
         },
         {
             "key": "nginx",
@@ -399,40 +424,130 @@ def _checks_from_facts(facts, family=None, server=None):
         owner_check = _owner_check(facts)
         if owner_check is not None:
             checks.append(owner_check)
+
+        service_states = facts.get("SERVICE_STATES", "")
+        if service_states:
+            pairs = [item.split("=", 1) for item in service_states.split(",") if "=" in item]
+            healthy = all(state.strip() in ("active", "active (running)") for _, state in pairs)
+            checks.append(
+                {
+                    "key": "service",
+                    "label": "后端服务",
+                    "status": "ok" if healthy else "warn",
+                    "value": " · ".join(f"{n}: {s}" for n, s in pairs),
+                    "hint": "按部署目标配置的服务名查询，而非固定 collab-web",
+                }
+            )
+
+        script_ready = facts.get("DEPLOY_SCRIPT") == "yes" or bool(binding.get("script"))
+        kind = facts.get("SCRIPT_KIND")
+        script_path = binding.get("script") or facts.get("SCRIPT_PATH") or "-"
+        if script_ready:
+            if binding:
+                value = f"{binding.get('engine_label') or '部署引擎'} · {'自校验通过' if binding.get('verified') else '已绑定'}"
+                hint = f"入口：{script_path}；自定义引擎：{binding.get('custom_engine') or '（无）'}"
+            elif kind in ("custom", "bound"):
+                value = "已绑定/已有自定义脚本"
+                hint = f"识别到服务器已有入口：{script_path}（不会被下发覆盖）"
+            else:
+                value = "已下发"
+                hint = f"脚本：{script_path}；平台内置引擎按目标拓扑运行"
+        else:
+            value = "未下发或未绑定"
+            hint = "点「下发部署脚本」先只读预检再下发，或选择绑定已有自定义入口"
         checks.append(
             {
                 "key": "deploy_script",
                 "label": "部署脚本",
-                "status": "ok" if facts.get("DEPLOY_SCRIPT") == "yes" else "warn",
-                "value": "已就位" if facts.get("DEPLOY_SCRIPT") == "yes" else "未下发",
-                "hint": "平台「下发部署脚本」或初始化时自动同步",
+                "status": "ok" if script_ready else "warn",
+                "value": value,
+                "hint": hint,
             }
         )
+        dirty = str(facts.get("REPO_DIRTY", "0") or "0").strip()
+        if dirty.isdigit() and int(dirty) > 0:
+            checks.append(
+                {
+                    "key": "worktree_dirty",
+                    "label": "工作区未提交改动",
+                    "status": "warn",
+                    "value": f"{dirty} 个文件未提交",
+                    "hint": "拉取阶段 reset --hard 会丢弃改动；发布前请提交或在服务器执行 git stash",
+                }
+            )
     return checks
 
 
 def _probe_script(server):
-    work_root = shlex.quote(server.work_root or "/")
-    script_path = shlex.quote(
-        f"{server.deploy_dir.rstrip('/')}/skill/collab-deploy/scripts/deploy.sh"
-    )
+    wr_text = (server.work_root or "/").rstrip("/") or "/"
+    work_root = shlex.quote(wr_text)
+    binding = (server.facts or {}).get("deploy_binding") or {}
+    candidates_script = []
+    for name in (binding.get("script") or "", f"{server.deploy_dir.rstrip('/')}/deploy.sh", f"{server.deploy_dir.rstrip('/')}/skill/collab-deploy/scripts/deploy.sh"):
+        if name and name not in candidates_script:
+            candidates_script.append(name)
+    script_loop = " ".join(shlex.quote(p) for p in candidates_script)
+
+    py_pref = (server.python_bin or ".venv/bin/python").strip()
+    py_candidates = []
+    if py_pref.startswith("/"):
+        py_candidates.append(py_pref)
+    else:
+        rel_pref = py_pref[2:] if py_pref.startswith("./") else py_pref
+        py_candidates.append(f"{wr_text}/{rel_pref}")
+    if f"{wr_text}/.venv/bin/python" not in py_candidates:
+        py_candidates.append(f"{wr_text}/.venv/bin/python")
+    py_loop = " ".join(shlex.quote(p) for p in py_candidates)
+
+    svc_names = []
+    for svc in [server.service_name] + [t.get("service") for t in (binding.get("targets") or [])]:
+        svc = (svc or "").strip()
+        if svc and svc not in svc_names:
+            svc_names.append(svc)
+    svc_loop = " ".join(shlex.quote(s) for s in svc_names) or '""'
+
     return PROBE_SCRIPT + f"""
+PY_USED=""
+for CP in {py_loop}; do
+  if [ -x "$CP" ]; then PY_USED="$CP"; break; fi
+done
+if [ -z "$PY_USED" ]; then PY_USED="$(command -v python3 2>/dev/null || true)"; fi
+get "PYTHON=$([ -n "$PY_USED" ] && "$PY_USED" -V 2>&1 || echo none)"
+get "PYTHON_BIN_USED=$PY_USED"
+get "PYTHON_OK=$([ -n "$PY_USED" ] && "$PY_USED" -c 'import sys; print("yes" if sys.version_info >= (3,10) else "no")' 2>/dev/null || echo no)"
+
 get "DIR_OWNER=$(stat -c %U {work_root} 2>/dev/null || echo none)"
 get "REPO_ROOT=$(git -c safe.directory='*' -C {work_root} rev-parse --show-toplevel 2>/dev/null || echo none)"
 get "REPO_REMOTE=$(git -c safe.directory='*' -C {work_root} config --get remote.origin.url 2>/dev/null || echo none)"
 get "REPO_BRANCH=$(git -c safe.directory='*' -C {work_root} rev-parse --abbrev-ref HEAD 2>/dev/null || echo none)"
-get "DEPLOY_SCRIPT=$(test -f {script_path} && echo yes || echo no)"
+get "REPO_DIRTY=$(git -c safe.directory='*' -C {work_root} status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+
+DS="no"; SK=""; FSP=""
+for SP in {script_loop}; do
+  [ -n "$SP" ] && [ -f "$SP" ] || continue
+  DS="yes"
+  [ -z "$FSP" ] && FSP="$SP"
+  if grep -q 'managed-by: collab-platform' "$SP" 2>/dev/null; then K="managed"; else K="custom"; fi
+  [ -z "$SK" ] && SK="$K"
+done
+get "DEPLOY_SCRIPT=$DS"
+get "SCRIPT_KIND=$SK"
+get "SCRIPT_PATH=$FSP"
+
+SVCS=""
+for SN in {svc_loop}; do
+  [ -n "$SN" ] || continue
+  if [ "${{SYSTEMD:-no}}" = "yes" ]; then ST=$(systemctl is-active "$SN" 2>/dev/null || true)
+  else ST=$(rc-service "$SN" status 2>/dev/null >/dev/null && echo active || echo unknown); fi
+  [ -n "$ST" ] || ST="unknown"
+  SVCS="${{SVCS:+$SVCS,}}$SN=$ST"
+done
+get "SERVICE_STATES=$SVCS"
 """
 
 
 def _normalize_repo(url):
-    """把同一个仓库的不同写法归一成 "owner/repo"。
-
-    服务器上常见的是 git 配置了 insteadOf 镜像，或者直接用 SSH 地址：
-    https://github.com/o/r、git@github.com:o/r、ssh://git@ssh.github.com:443/o/r、
-    https://gh-proxy.com/https://github.com/o/r —— 这些在用户眼里是同一个仓库，
-    不应该因为写法不同就报"与服务器配置的仓库不一致"。
-    """
+    """把同一个仓库的不同写法归一成 "owner/repo"。"""
     text = (url or "").strip().rstrip("/")
     if text.endswith(".git"):
         text = text[:-4]
@@ -451,11 +566,7 @@ def _normalize_repo(url):
 
 
 def _owner_check(facts):
-    """代码目录属主与登录用户不一致时提前告警。
-
-    发版脚本会自动 sudo 切换到属主身份，但如果登录用户没有免密 sudo，
-    切换会失败——与其等到发版中途报 Permission denied，不如连接时就提示。
-    """
+    """代码目录属主与登录用户不一致时提前告警。"""
     owner = (facts.get("DIR_OWNER") or "none").strip()
     run_user = (facts.get("RUN_USER") or "").strip()
     if owner in ("", "none") or not run_user:
@@ -522,12 +633,22 @@ def _repo_check(facts, server):
             "value": actual,
             "hint": f"与服务器配置的仓库不一致：{expected}",
         }
+    current_branch = facts.get("REPO_BRANCH", "-")
+    expected_branch = getattr(server, "repo_branch", "") or ""
+    if expected_branch and current_branch not in ("", "-", "HEAD", expected_branch):
+        return {
+            "key": "repo",
+            "label": "代码检出",
+            "status": "warn",
+            "value": actual,
+            "hint": f"检出分支 {current_branch} 与表单默认分支 {expected_branch} 不一致；可在下发预检确认后回填",
+        }
     return {
         "key": "repo",
         "label": "代码检出",
         "status": "ok",
         "value": actual,
-        "hint": f"分支 {facts.get('REPO_BRANCH', '-')}",
+        "hint": f"分支 {current_branch}",
     }
 
 
@@ -650,57 +771,11 @@ def skill_digest():
     return digest.hexdigest()[:16]
 
 
-def upload_skill(server):
-    """把平台自带的部署 Skill 推到服务器，返回远端文件清单。"""
-    source = local_skill_root()
-    if not source.is_dir():
-        raise RemoteError(f"平台侧找不到部署脚本目录：{source}")
+def upload_skill(server, options=None):
+    """下发部署脚本（薄分发器 + 拓扑配置，或绑定自定义入口）。
 
-    files = []
-    for path in sorted(source.rglob("*")):
-        if path.is_file() and "__pycache__" not in path.parts:
-            files.append(path)
-    if not files:
-        raise RemoteError("部署脚本目录为空")
+    具体实现放在 deploy_script.py，避免 remote.py 同时承担 SFTP 协议与拓扑编排。
+    """
+    from apps.delivery.deploy_script import upload
 
-    remote_root = f"{server.deploy_dir.rstrip('/')}/skill/collab-deploy"
-    shell = RemoteShell(server)
-    sftp = None
-    uploaded = []
-    try:
-        shell.connect()
-        sftp = shell.client.open_sftp()
-
-        def ensure_dir(remote_path):
-            current = ""
-            for part in remote_path.strip("/").split("/"):
-                current += "/" + part
-                try:
-                    sftp.stat(current)
-                except OSError:
-                    sftp.mkdir(current)
-
-        ensure_dir(remote_root)
-        for path in files:
-            relative = path.relative_to(source).as_posix()
-            target = f"{remote_root}/{relative}"
-            parent = target.rsplit("/", 1)[0]
-            ensure_dir(parent)
-            sftp.put(str(path), target)
-            if path.suffix == ".sh":
-                sftp.chmod(target, 0o755)
-            uploaded.append(target)
-    except RemoteError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        raise RemoteError(f"下发部署脚本失败：{exc}") from exc
-    finally:
-        if sftp is not None:
-            sftp.close()
-        shell.close()
-
-    return {
-        "root": remote_root,
-        "files": uploaded,
-        "script": f"{remote_root}/scripts/deploy.sh",
-    }
+    return upload(server, options=options)
