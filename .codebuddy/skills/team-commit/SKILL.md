@@ -73,6 +73,29 @@ git diff --stat HEAD origin/feat/dev        # 为空 = 只是重复提交（SHA 
 - 检查脚本（precommit_check.py）把「基线对齐检查」列为一等公民：落后 main 直接 FAIL，
   提交都过不了，不用等运行时炸。
 
+#### GitHub 网络异常：优先用本地代理端口，没有再回退默认方式
+
+当 `git fetch` / `git push` / `git ls-remote` 访问 GitHub 报网络错误（如
+`SSL_read: unexpected eof`、`CONNECT tunnel failed 504`、`Failed to connect`、
+`Connection timed out`、`gateway_timeout`）时，**不要立刻放弃，也不要直接改走 API 拼装提交**，
+按下面顺序处理：
+
+1. 用包装脚本重试同一条 git 命令：
+
+   ```bash
+   python .codebuddy/skills/team-commit/scripts/git_with_proxy.py fetch origin
+   python .codebuddy/skills/team-commit/scripts/git_with_proxy.py push origin <分支名>
+   ```
+
+2. 脚本会先跑一遍默认 `git`；遇到 GitHub 网络错误时，自动枚举本机回环监听端口，
+   用 HTTP `CONNECT github.com:443` 探测哪些端口是可用代理（如 `127.0.0.1:10808`、
+   `7890`、`7897` 等），再用 `git -c http.proxy=http://127.0.0.1:<port> ...` 重试。
+3. 代理只通过命令行 `-c http.proxy=...` 单次传入，**不修改用户全局 `http.proxy` 配置**。
+4. 本地代理都探测不通时，脚本自动回退默认网络方式再试一次；仍失败再提示用户检查
+   本机代理/VPN 开关（环境变量里的代理可能是沙箱/IDE 网关，不代表本机直连代理不可用）。
+
+`precommit_check.py` 的基线 `fetch origin main` 已内置这条回退链路。
+
 ## 执行步骤
 
 ### 第 1 步：对齐基线 + 确认在开发分支上
@@ -201,3 +224,4 @@ https://github.com/HermitWJ/Code-Development-Team-Collaboration-Management-Platf
 | "这个 PR 能不能 rebase merge" | 先跑 `check_pr_ready.py`；FAIL 就按输出的命令修，不要点按钮试 |
 | "CI 挂了帮我看看" | 打开对应 run 的日志定位失败的 job；本地按同样的命令复现 |
 | "这个 commit message 行不行" | 用脚本的 message 校验，或按上面的格式规范判断 |
+| GitHub fetch/push 报 SSL EOF、CONNECT 504、超时 | 先跑 `python .codebuddy/skills/team-commit/scripts/git_with_proxy.py <原git参数>`，自动优先用本机可用代理端口，没有再回退默认方式 |

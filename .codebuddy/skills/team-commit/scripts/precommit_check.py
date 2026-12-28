@@ -262,8 +262,12 @@ def main() -> int:
     # 另一半代码也是旧的（2026-11-30 教训：旧基线跑出新前端，后端 404/403）
     if branch not in PROTECTED_BRANCHES:
         fetch = subprocess.run(
-            ["git", "fetch", "origin", "main"],
-            cwd=root, capture_output=True, text=True, timeout=60, check=False,
+            [
+                sys.executable,
+                str(Path(__file__).resolve().with_name("git_with_proxy.py")),
+                "fetch", "origin", "main",
+            ],
+            cwd=root, capture_output=True, text=True, timeout=120, check=False,
         )
         ref = "origin/main" if fetch.returncode == 0 else "main"
         note = "" if fetch.returncode == 0 else "（fetch 失败，按本地 main 判断）"
