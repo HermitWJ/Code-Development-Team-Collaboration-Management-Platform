@@ -1,6 +1,6 @@
 ---
 name: collab-deploy
-description: 在任意云厂商的 Linux 服务器上部署「多人协作管理平台」（Vue 前端 + Django 后端）。当用户提到部署、发版、上线、拉取最新代码、重启 collab-web、构建前端、跑迁移、初始化服务器、排查流水线阶段失败时使用。脚本会自动识别 Ubuntu/Debian、RHEL 系、Alpine、Amazon Linux，以及 systemd/openrc/supervisor。
+description: 在任意云厂商的 Linux 服务器上部署 Vue + Django 项目（内置适配多人协作管理平台，也支持通过薄分发器与目标拓扑配置接入多站点或项目自带部署引擎）。当用户提到部署、发版、上线、拉取最新代码、重启 collab-web、构建前端、跑迁移、初始化服务器、排查流水线阶段失败时使用。脚本会自动识别 Ubuntu/Debian、RHEL 系、Alpine、Amazon Linux，以及 systemd/openrc/supervisor。
 allowed-tools: Bash, Read, Grep, Glob
 ---
 
@@ -143,13 +143,28 @@ bash scripts/deploy.sh doctor --install
 
 平台「服务器配置」页已经完成：选云厂商 → 填地址与凭据 → 测试连接 → 初始化 → 下发部署脚本。
 初始化脚本本身可以在「接入指引」里下载，用 scp 传到新服务器执行；也可以在服务器上直接 clone 仓库运行。
-之后流水线阶段直接写：
+之后流水线阶段直接写标准契约：
 
 ```bash
-bash {script} backend  --branch {branch}
-bash {script} frontend --branch {branch}
-bash {script} all      --branch {branch}
+bash {script} backend --branch {branch}
+bash {script} all --branch {branch}
+bash {script} all --target new --branch {branch}   # 多站点/变体
 ```
+
+平台「下发部署脚本」会先只读预检再确认下发，产物分为三层（互不覆盖自定义文件）：
+
+```
+<部署脚本目录>/
+├── deploy.sh                         # 薄分发器（统一入口，支持 --target / capabilities）
+├── deploy.conf                       # 模式配置：builtin / custom / existing
+├── targets/<目标名>.conf             # 每个目标的目录、解释器、服务、健康检查、跳过迁移等
+└── .collab/engine/scripts/deploy.sh  # 平台内置引擎（只托管同步这一个文件）
+```
+
+- 若服务器已有自定义部署引擎（如 `nky-deploy`），选择「薄分发器转发到项目自带引擎」：平台只写薄分发器与 `targets/<名称>.conf`，`--target` 会转成目标里的 `TARGET_ENGINE_ARGS`（如 `new`）传给自定义引擎；也可以在「已有脚本」模式直接绑定服务器已有入口而不写任何文件。
+- 若目标路径已有非平台托管文件，默认策略 `keep` 保留自定义入口并直接绑定它；`backup`/`overwrite` 覆盖前会把旧文件备份到 `.collab/backups/<时间戳>/`，界面支持「回滚上一版」。
+- 平台内置引擎读取顺序：`/etc/collab-deploy.conf` → `--config` → `targets/<目标>.conf` → CLI 参数；因此检查报告与发版使用的是同一个目标解释器和 `SERVICE_NAME`。
+- 能力标签：`bash {script} capabilities --target <名称>` 返回 `manages_git` / `manages_rollback` / `manages_health_check`。内置引擎默认全接管，平台会自动让位重复的拉取代码、健康检查与失败自动回退阶段。
 
 平台会注入 `{branch}`、`{script}`、`{work_dir}`，并把 stdout 实时写进部署日志。
 凭据只存在平台侧（加密），服务器不需要开放任何入站端口给平台。
