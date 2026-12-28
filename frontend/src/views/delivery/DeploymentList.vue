@@ -136,8 +136,13 @@ function goPage(delta) {
   load()
 }
 
+let initializing = true
+let detailSeq = 0
+
 async function openDetail(id) {
   if (detailLoading.value && openId.value === id) return
+  const seq = ++detailSeq
+  const requestProjectId = project.currentProjectId
   openId.value = id
   if (Number(route.query.open) !== id) {
     router.replace({
@@ -148,18 +153,23 @@ async function openDetail(id) {
   }
   detailLoading.value = true
   try {
-    detail.value = await deliveryApi.deployment(teamId.value, id, {
-      project_id: project.currentProjectId,
+    const data = await deliveryApi.deployment(teamId.value, id, {
+      project_id: requestProjectId,
     })
+    if (seq !== detailSeq || requestProjectId !== project.currentProjectId) return
+    detail.value = data
   } catch (err) {
+    if (seq !== detailSeq) return
     toast.notify(err.message, { tone: 'error' })
     closeDetail()
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) detailLoading.value = false
   }
 }
 
 function closeDetail() {
+  detailSeq += 1
+  detailLoading.value = false
   openId.value = null
   detail.value = null
   if (route.query.open) {
@@ -245,20 +255,24 @@ function startPolling() {
 }
 
 onMounted(async () => {
-  const queryProjectId = Number(route.query.project_id)
-  if (!project.projects.length) {
-    try {
-      await project.loadProjects(teamId.value)
-    } catch {
-      // 项目列表加载失败时仍尝试按当前上下文渲染
+  try {
+    const queryProjectId = Number(route.query.project_id)
+    if (!project.projects.length) {
+      try {
+        await project.loadProjects(teamId.value)
+      } catch {
+        // 项目列表加载失败时仍尝试按当前上下文渲染
+      }
     }
+    if (queryProjectId && project.projects.some((row) => row.id === queryProjectId)) {
+      project.switchProject(queryProjectId)
+    }
+    await Promise.all([load(), loadPipelines()])
+    const queryId = Number(route.query.open)
+    if (queryId) await openDetail(queryId)
+  } finally {
+    initializing = false
   }
-  if (queryProjectId && project.projects.some((row) => row.id === queryProjectId)) {
-    project.switchProject(queryProjectId)
-  }
-  await Promise.all([load(), loadPipelines()])
-  const queryId = Number(route.query.open)
-  if (queryId) openDetail(queryId)
   startPolling()
 })
 
@@ -269,6 +283,8 @@ onBeforeUnmount(() => {
 watch(
   () => [team.epoch, project.epoch],
   async () => {
+    // 冷启动初始化期间由 onMounted 统一加载和打开深链，避免 loadProjects 的 epoch 变化抢先清空 open
+    if (initializing) return
     page.value = 1
     filters.value.pipeline_id = ''
     // 冷启动时 AppShell 异步补齐团队/项目列表会多次触发 epoch；深链目标仍属于当前项目时保留 open 参数

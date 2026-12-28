@@ -284,9 +284,9 @@ def _preflight_script(server, work_root):
     # 全部命令只读：find/git status/systemctl list-unit-files/sha256sum/curl GET 不落地任何文件
     return PROBE_SCRIPT + f"""
 SEP=$(printf '\\034')
-get "WORK_ROOT_ARG={work_root}"
 PARENT={parent}
 WR={wr}
+get "WORK_ROOT_ARG=$WR"
 SEEN=""
 for CAND_DIR in "$WR" "$PARENT"/*; do
   [ -d "$CAND_DIR" ] || continue

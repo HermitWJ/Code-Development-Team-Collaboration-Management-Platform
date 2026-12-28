@@ -1,8 +1,10 @@
 """部署脚本上传与下发的单元测试。"""
 
+import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
@@ -167,6 +169,34 @@ class DeployScriptUploadTests(TestCase):
                 env=env,
             )
             self.assertEqual(proc.returncode, 2, (script, tail, proc.stdout, proc.stderr))
+
+    def test_preflight_work_root_quoted_against_command_substitution(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("当前环境无 bash")
+        server = SimpleNamespace(deploy_dir="/www/wwwroot/deploy")
+        malicious = '/tmp/collab$(touch pwned_marker)"quote'
+        script = deploy_script._preflight_script(server, malicious)
+        self.assertIn(f"WR={shlex.quote(malicious)}", script)
+        self.assertIn('get "WORK_ROOT_ARG=$WR"', script)
+        self.assertNotIn(f'get "WORK_ROOT_ARG={malicious}"', script)
+
+        lines = script.splitlines()
+        idx = next(i for i, line in enumerate(lines) if line.startswith("PARENT="))
+        snippet = "get() { printf '%s' \"$1\"; }\n" + "\n".join(lines[idx:idx + 3]) + "\n"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            proc = subprocess.run(
+                [bash, "-s"],
+                input=snippet,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                cwd=tmp_dir,
+                env={"PATH": "/usr/bin:/bin"},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "pwned_marker")))
+            self.assertEqual(proc.stdout.strip(), f"WORK_ROOT_ARG={malicious}")
 
     def test_normalize_target_preserves_dot_venv_and_validates_args(self):
         target = deploy_script.normalize_target(

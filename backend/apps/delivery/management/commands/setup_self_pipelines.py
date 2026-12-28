@@ -2,7 +2,7 @@
 
 from django.core.management.base import BaseCommand, CommandError
 
-from apps.delivery.models import Pipeline
+from apps.delivery.models import Pipeline, normalize_work_dir
 from apps.teams.models import Team
 
 
@@ -63,6 +63,20 @@ class Command(BaseCommand):
         created = 0
         branch = options["branch"] or "main"
         for spec in specs:
+            work_dir = normalize_work_dir(spec["work_dir"])
+            conflict = next(
+                (
+                    row
+                    for row in Pipeline.objects.filter(team=team, server__isnull=True)
+                    if row.project_id != project.id
+                    and normalize_work_dir(row.work_dir) == work_dir
+                ),
+                None,
+            )
+            if conflict is not None:
+                raise CommandError(
+                    f"工作目录 {work_dir} 已被其它项目流水线「{conflict.name}」使用"
+                )
             payload = {
                 "team": team,
                 "project": project,
@@ -70,7 +84,7 @@ class Command(BaseCommand):
                 "name": spec["name"],
                 "environment": spec["environment"],
                 "description": "首次部署自动创建；执行服务器留空，走独立 worker",
-                "work_dir": spec["work_dir"],
+                "work_dir": work_dir,
                 "repo_url": options["repo_url"],
                 "default_branch": branch,
                 "production_branch": branch,

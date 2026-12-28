@@ -17,7 +17,7 @@ from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 
-from apps.delivery.models import Deployment, work_dir_variants
+from apps.delivery.models import Deployment, normalize_work_dir
 from apps.delivery.runner import execute_deployment, reap_stale_all
 
 
@@ -126,18 +126,22 @@ class Command(BaseCommand):
                     if candidate.project_id
                     else Q(project__isnull=True)
                 )
-                workdir_q = Q(
-                    pipeline__server_id=candidate.pipeline.server_id if candidate.pipeline else None,
-                    pipeline__work_dir__in=work_dir_variants(
-                        candidate.pipeline.work_dir if candidate.pipeline else ""
-                    ),
-                )
-                conflict = (
-                    Deployment.objects.filter(status=Deployment.STATUS_RUNNING)
-                    .filter(project_q | workdir_q)
-                    .exclude(pk=candidate.pk)
-                    .exists()
-                )
+                running = Deployment.objects.filter(
+                    status=Deployment.STATUS_RUNNING
+                ).exclude(pk=candidate.pk)
+                conflict = running.filter(project_q).exists()
+                if not conflict and candidate.pipeline and candidate.pipeline.work_dir:
+                    cand_server_id = candidate.pipeline.server_id
+                    cand_norm = normalize_work_dir(candidate.pipeline.work_dir)
+                    conflict = any(
+                        row.pipeline
+                        and normalize_work_dir(row.pipeline.work_dir) == cand_norm
+                        for row in running.filter(
+                            pipeline__server_id=cand_server_id
+                        ).select_related("pipeline").only(
+                            "id", "pipeline__work_dir"
+                        )
+                    )
                 if conflict:
                     continue
 
