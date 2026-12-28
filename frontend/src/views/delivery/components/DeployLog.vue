@@ -12,6 +12,7 @@ import {
 const props = defineProps({
   teamId: { type: Number, required: true },
   deploymentId: { type: Number, required: true },
+  projectId: { type: Number, default: 0 },
 })
 
 const emit = defineEmits(['update', 'finished'])
@@ -60,7 +61,7 @@ async function tick(initial) {
     const data = await deliveryApi.log(
       props.teamId,
       props.deploymentId,
-      initial ? { tail: 1 } : { offset: offset.value }
+      { ...(initial ? { tail: 1 } : { offset: offset.value }), project_id: props.projectId || 0 }
     )
     if (initial) {
       lines.value = data.lines || []
@@ -105,7 +106,7 @@ watch(follow, (value) => {
 })
 
 watch(
-  () => props.deploymentId,
+  () => [props.deploymentId, props.projectId],
   (value) => {
     if (!value) return
     lines.value = []

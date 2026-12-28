@@ -56,9 +56,15 @@ export const deliveryApi = {
       method: 'POST',
       data: data || {},
     }),
-  uploadSkill: (teamId, serverId) =>
+  preflightDeployScript: (teamId, serverId, data) =>
+    request(`/teams/${teamId}/delivery/servers/${serverId}/deploy-preflight/`, {
+      method: 'POST',
+      data: data || {},
+    }),
+  uploadSkill: (teamId, serverId, data) =>
     request(`/teams/${teamId}/delivery/servers/${serverId}/upload-skill/`, {
       method: 'POST',
+      data: data || {},
     }),
   resetFingerprint: (teamId, serverId) =>
     request(
@@ -67,8 +73,8 @@ export const deliveryApi = {
     ),
   pipelines: (teamId, params) =>
     request(`/teams/${teamId}/delivery/pipelines/`, { params }),
-  pipeline: (teamId, pipelineId) =>
-    request(`/teams/${teamId}/delivery/pipelines/${pipelineId}/`),
+  pipeline: (teamId, pipelineId, params) =>
+    request(`/teams/${teamId}/delivery/pipelines/${pipelineId}/`, { params }),
   createPipeline: (teamId, data) =>
     request(`/teams/${teamId}/delivery/pipelines/`, { method: 'POST', data }),
   updatePipeline: (teamId, pipelineId, data) =>
@@ -76,31 +82,34 @@ export const deliveryApi = {
       method: 'PATCH',
       data,
     }),
-  removePipeline: (teamId, pipelineId) =>
+  removePipeline: (teamId, pipelineId, params) =>
     request(`/teams/${teamId}/delivery/pipelines/${pipelineId}/`, {
       method: 'DELETE',
+      params,
     }),
   runPipeline: (teamId, pipelineId, data) =>
     request(`/teams/${teamId}/delivery/pipelines/${pipelineId}/run/`, {
       method: 'POST',
       data,
     }),
-  branchOptions: (teamId, pipelineId) =>
-    request(`/teams/${teamId}/delivery/pipelines/${pipelineId}/branches/`),
+  branchOptions: (teamId, pipelineId, params) =>
+    request(`/teams/${teamId}/delivery/pipelines/${pipelineId}/branches/`, { params }),
   deployments: (teamId, params) =>
     request(`/teams/${teamId}/delivery/deployments/`, { params }),
-  deployment: (teamId, deploymentId) =>
-    request(`/teams/${teamId}/delivery/deployments/${deploymentId}/`),
+  deployment: (teamId, deploymentId, params) =>
+    request(`/teams/${teamId}/delivery/deployments/${deploymentId}/`, { params }),
   log: (teamId, deploymentId, params) =>
     request(`/teams/${teamId}/delivery/deployments/${deploymentId}/log/`, {
       params,
     }),
-  cancel: (teamId, deploymentId) =>
+  cancel: (teamId, deploymentId, data) =>
     request(`/teams/${teamId}/delivery/deployments/${deploymentId}/cancel/`, {
       method: 'POST',
+      data: data || {},
     }),
-  rollback: (teamId, deploymentId) =>
+  rollback: (teamId, deploymentId, data) =>
     request(`/teams/${teamId}/delivery/deployments/${deploymentId}/rollback/`, {
       method: 'POST',
+      data: data || {},
     }),
 }

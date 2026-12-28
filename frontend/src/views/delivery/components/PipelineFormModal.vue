@@ -10,10 +10,12 @@ const props = defineProps({
   pipeline: { type: Object, default: null },
   presets: { type: Array, default: () => [] },
   servers: { type: Array, default: () => [] },
+  defaultProjectId: { type: Number, default: 0 },
 })
 const emit = defineEmits(['close', 'saved'])
 
 const toast = useToastStore()
+const targetListId = `deploy-targets-${Math.random().toString(36).slice(2, 8)}`
 
 const editing = computed(() => !!props.pipeline?.id)
 const busy = ref(false)
@@ -23,7 +25,7 @@ const presetKey = ref('')
 
 const form = ref({
   name: props.pipeline?.name || '',
-  project: props.pipeline?.project || '',
+  project: props.pipeline?.project || props.defaultProjectId || '',
   server: props.pipeline?.server || '',
   environment: props.pipeline?.environment || 'staging',
   description: props.pipeline?.description || '',
@@ -32,6 +34,7 @@ const form = ref({
   default_branch: props.pipeline?.default_branch || 'main',
   production_branch: props.pipeline?.production_branch || 'main',
   engine_script: props.pipeline?.engine_script || '',
+  deploy_target: props.pipeline?.deploy_target || '',
   health_check_url: props.pipeline?.health_check_url || '',
   auto_rollback: props.pipeline?.auto_rollback ?? true,
   enabled: props.pipeline?.enabled ?? true,
@@ -47,13 +50,94 @@ const selectedServer = computed(
   () => props.servers.find((row) => row.id === form.value.server) || null
 )
 
+const targetOptions = computed(() => {
+  const targets = selectedServer.value?.deploy_binding?.targets || []
+  return targets
+})
+const selectedTarget = computed(() =>
+  targetOptions.value.find((row) => row.name === form.value.deploy_target) || null
+)
+const bindingCapabilities = computed(
+  () => selectedServer.value?.deploy_binding?.capabilities || null
+)
+
+function syncTargetDefaults() {
+  const target = selectedTarget.value
+  if (target && target.health_url && !bindingCapabilities.value?.manages_health_check) {
+    form.value.health_check_url = target.health_url
+  }
+}
+
+function applyEngineCapabilities(notify = true) {
+  const caps = bindingCapabilities.value
+  if (!caps) {
+    if (notify) toast.notify('所选服务器还没有下发或绑定部署引擎，无能力标签可用', { tone: 'error' })
+    return
+  }
+  let disabledCount = 0
+  stages.value = stages.value.map((stage) => {
+    const key = (stage.key || '').toLowerCase()
+    const command = stage.command || ''
+    const isEngine = command.includes('{script}') || command.includes('deploy.sh')
+    let next = { ...stage }
+    if (caps.manages_git && !isEngine && (['pull', 'checkout', 'fetch'].includes(key) || command.trim().startsWith('git '))) {
+      next = { ...next, enabled: false }
+      disabledCount += 1
+    }
+    if (caps.manages_health_check && !isEngine && (stage.type === 'http' || key === 'health')) {
+      next = { ...next, enabled: false }
+      disabledCount += 1
+    }
+    return next
+  })
+  if (caps.manages_rollback) form.value.auto_rollback = false
+  if (notify) {
+    toast.notify(
+      disabledCount || caps.manages_rollback
+        ? `已按引擎能力让位：停用 ${disabledCount} 个重复阶段${caps.manages_rollback ? '，并关闭平台自动回退' : ''}`
+        : '当前引擎能力标签无需精简已有阶段'
+    )
+  }
+}
+
+function fillEngineCommand() {
+  const targetArg = form.value.deploy_target ? ' --target {target}' : ''
+  const command = `bash {script} all${targetArg} --branch {branch}`
+  const existing = stages.value.find((row) => (row.command || '').includes('{script}'))
+  if (existing) {
+    existing.command = command
+  } else {
+    stages.value.push({
+      key: 'engine',
+      name: '调用部署引擎',
+      type: 'shell',
+      command,
+      timeout: 1800,
+      optional: false,
+      enabled: true,
+    })
+  }
+  toast.notify(`已生成标准引擎命令：${command}`)
+}
+
 function onServerChange() {
   const server = selectedServer.value
-  if (server && !form.value.repo_url && server.repo_url) {
+  if (!server) return
+  if (!form.value.repo_url && server.repo_url) {
     form.value.repo_url = server.repo_url
   }
-  if (server && (!form.value.default_branch || form.value.default_branch === 'main')) {
+  if (!form.value.default_branch || form.value.default_branch === 'main') {
     form.value.default_branch = server.repo_branch || form.value.default_branch
+  }
+  const binding = server.deploy_binding
+  if (binding?.script) {
+    form.value.engine_script = binding.script
+    const targets = binding.targets || []
+    if (targets.length && !targets.some((row) => row.name === form.value.deploy_target)) {
+      form.value.deploy_target = targets.length === 1 ? targets[0].name : ''
+    }
+    syncTargetDefaults()
+    applyEngineCapabilities(false)
   }
 }
 
@@ -67,7 +151,7 @@ function splitList(text) {
 function addPreset() {
   const preset = props.presets.find((row) => row.key === presetKey.value)
   if (!preset) return
-  const stage = { ...preset.stage }
+  const stage = { enabled: true, ...preset.stage }
   const used = new Set(stages.value.map((row) => row.key))
   let key = stage.key
   let index = 2
@@ -113,6 +197,10 @@ async function loadProjects() {
 }
 
 async function submit() {
+  if (!form.value.project && !props.defaultProjectId) {
+    error.value = '流水线必须绑定所属项目，请先在顶部项目切换器中选择项目'
+    return
+  }
   if (!form.value.name.trim() || !form.value.work_dir.trim()) {
     error.value = '请填写流水线名称与服务器工作目录'
     return
@@ -132,7 +220,8 @@ async function submit() {
   error.value = ''
   const payload = {
     name: form.value.name.trim(),
-    project: form.value.project || null,
+    project: form.value.project || props.defaultProjectId,
+    project_id: form.value.project || props.defaultProjectId,
     server: form.value.server || null,
     environment: form.value.environment,
     description: form.value.description.trim(),
@@ -143,6 +232,7 @@ async function submit() {
     allowed_branches: splitList(allowedText.value),
     allowed_branch_glob: splitList(globsText.value),
     engine_script: form.value.engine_script.trim(),
+    deploy_target: form.value.deploy_target.trim(),
     health_check_url: form.value.health_check_url.trim(),
     auto_rollback: form.value.auto_rollback,
     enabled: form.value.enabled,
@@ -153,6 +243,7 @@ async function submit() {
       command: (stage.command || '').trim(),
       timeout: Number(stage.timeout) || 600,
       optional: !!stage.optional,
+      enabled: stage.enabled !== false,
       ...(stage.type === 'http'
         ? { expect: Number(stage.expect) || 200 }
         : {}),
@@ -204,13 +295,14 @@ onMounted(loadProjects)
             </select>
           </label>
           <label class="field">
-            <span class="field__label">所属项目 <em>可选</em></span>
-            <select v-model="form.project" class="field__control">
-              <option value="">不绑定项目</option>
+            <span class="field__label">所属项目</span>
+            <select v-model="form.project" class="field__control" disabled>
+              <option v-if="form.project && !projects.some((row) => row.id === form.project)" :value="form.project">当前项目 #{{ form.project }}</option>
               <option v-for="row in projects" :key="row.id" :value="row.id">
                 {{ row.name }}（{{ row.slug }}）
               </option>
             </select>
+            <span class="field__hint">取自顶部当前项目，不可跨项目改绑；切换项目请使用顶栏切换器</span>
           </label>
           <label class="field">
             <span class="field__label">说明 <em>可选</em></span>
@@ -285,9 +377,28 @@ onMounted(loadProjects)
             <input
               v-model="form.engine_script"
               class="field__control u-mono"
-              placeholder="/www/wwwroot/deploy/skill/collab-deploy/scripts/deploy.sh"
+              placeholder="/www/wwwroot/deploy/deploy.sh（下发后自动带出）"
             />
-            <span class="field__hint">命令模板里用 <code>{script}</code> 引用</span>
+            <span class="field__hint">命令模板里用 <code>{script}</code> 引用；自定义脚本不会被自动覆盖</span>
+          </label>
+          <label class="field">
+            <span class="field__label">部署目标（--target）<em>可选</em></span>
+            <input
+              v-model="form.deploy_target"
+              class="field__control u-mono"
+              :list="targetListId"
+              placeholder="如 new / old，留空用默认目标"
+            />
+            <datalist :id="targetListId">
+              <option v-for="row in targetOptions" :key="row.name" :value="row.name">
+                {{ row.service || row.root_dir }}
+              </option>
+            </datalist>
+            <span class="field__hint">
+              目标配置对应服务器上的 targets/&lt;名称&gt;.conf；
+              <button type="button" class="link-btn" @click="fillEngineCommand">生成标准引擎阶段</button>
+              <template v-if="bindingCapabilities"> · <button type="button" class="link-btn" @click="applyEngineCapabilities(true)">按引擎能力精简阶段</button></template>
+            </span>
           </label>
           <label class="field">
             <span class="field__label">健康检查地址 <em>可选</em></span>
@@ -318,7 +429,7 @@ onMounted(loadProjects)
         </div>
         <p class="form-section__hint">
           占位符：<code>{branch}</code> <code>{stable_branch}</code> <code>{work_dir}</code>
-          <code>{script}</code> <code>{health_check_url}</code>。命令在服务器工作目录下执行。
+          <code>{script}</code> <code>{target}</code> <code>{health_check_url}</code>。命令在服务器工作目录下执行；已停用/让位的阶段显示为跳过。
         </p>
 
         <div class="stage-editor">
@@ -351,6 +462,14 @@ onMounted(loadProjects)
               :placeholder="stage.type === 'http' ? '{health_check_url}' : '要执行的命令'"
             ></textarea>
             <div class="stage-row__foot">
+              <label class="switch switch--sm">
+                <input
+                  type="checkbox"
+                  :checked="stage.enabled !== false"
+                  @change="stage.enabled = $event.target.checked"
+                />
+                <span>{{ stage.enabled === false ? '已停用（执行时跳过）' : '启用该阶段' }}</span>
+              </label>
               <label class="switch switch--sm">
                 <input v-model="stage.optional" type="checkbox" />
                 <span>失败不阻断后续阶段</span>
@@ -486,6 +605,15 @@ onMounted(loadProjects)
   margin-top: var(--space-4);
   padding-top: var(--space-4);
   border-top: 1px solid var(--line-hair);
+}
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-blue);
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
 }
 @media (max-width: 760px) {
   .form-grid { grid-template-columns: 1fr; }

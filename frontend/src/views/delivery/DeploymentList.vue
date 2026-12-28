@@ -11,12 +11,14 @@ import {
   formatDuration,
   formatTime,
 } from '../../config/constants'
+import { useProjectStore } from '../../stores/project'
 import { useTeamStore } from '../../stores/team'
 import { useToastStore } from '../../stores/toast'
 
 const route = useRoute()
 const router = useRouter()
 const team = useTeamStore()
+const project = useProjectStore()
 const toast = useToastStore()
 
 const teamId = computed(() => Number(route.params.teamId) || 0)
@@ -73,6 +75,7 @@ function params() {
   const value = {
     page: page.value,
     page_size: pageSize.value,
+    project_id: project.currentProjectId || 0,
   }
   if (filters.value.status === 'running') value.status = 'queued,running'
   else if (filters.value.status) value.status = filters.value.status
@@ -83,7 +86,14 @@ function params() {
 }
 
 async function load({ silent = false } = {}) {
-  if (!teamId.value) return
+  if (!teamId.value || !project.currentProjectId) {
+    if (!project.currentProjectId) {
+      rows.value = []
+      count.value = 0
+      summary.value = {}
+    }
+    return
+  }
   if (!silent) loading.value = true
   try {
     const data = await deliveryApi.deployments(teamId.value, params())
@@ -100,7 +110,9 @@ async function load({ silent = false } = {}) {
 
 async function loadPipelines() {
   try {
-    const data = await deliveryApi.pipelines(teamId.value)
+    const data = await deliveryApi.pipelines(teamId.value, {
+      project_id: project.currentProjectId || 0,
+    })
     pipelines.value = data.results || []
   } catch {
     pipelines.value = []
@@ -130,12 +142,14 @@ async function openDetail(id) {
     router.replace({
       name: 'deployments',
       params: { teamId: teamId.value },
-      query: { open: id },
+      query: { open: id, project_id: project.currentProjectId || undefined },
     })
   }
   detailLoading.value = true
   try {
-    detail.value = await deliveryApi.deployment(teamId.value, id)
+    detail.value = await deliveryApi.deployment(teamId.value, id, {
+      project_id: project.currentProjectId,
+    })
   } catch (err) {
     toast.notify(err.message, { tone: 'error' })
     closeDetail()
@@ -151,7 +165,7 @@ function closeDetail() {
     router.replace({
       name: 'deployments',
       params: { teamId: teamId.value },
-      query: {},
+      query: project.currentProjectId ? { project_id: project.currentProjectId } : {},
     })
   }
 }
@@ -164,7 +178,7 @@ function onLogFinished() {
   load({ silent: true })
   if (openId.value) {
     deliveryApi
-      .deployment(teamId.value, openId.value)
+      .deployment(teamId.value, openId.value, { project_id: project.currentProjectId })
       .then((dep) => {
         detail.value = dep
       })
@@ -183,7 +197,9 @@ async function rollback() {
   }
   acting.value = true
   try {
-    const dep = await deliveryApi.rollback(teamId.value, detail.value.id)
+    const dep = await deliveryApi.rollback(teamId.value, detail.value.id, {
+      project_id: project.currentProjectId,
+    })
     toast.notify(`回退任务 #${dep.id} 已开始`)
     await load({ silent: true })
     await openDetail(dep.id)
@@ -198,10 +214,14 @@ async function cancel() {
   if (!detail.value) return
   acting.value = true
   try {
-    await deliveryApi.cancel(teamId.value, detail.value.id)
+    await deliveryApi.cancel(teamId.value, detail.value.id, {
+      project_id: project.currentProjectId,
+    })
     toast.notify('已发送取消请求')
     await load({ silent: true })
-    const dep = await deliveryApi.deployment(teamId.value, detail.value.id)
+    const dep = await deliveryApi.deployment(teamId.value, detail.value.id, {
+      project_id: project.currentProjectId,
+    })
     detail.value = dep
   } catch (err) {
     toast.notify(err.message, { tone: 'error' })
@@ -224,6 +244,10 @@ function startPolling() {
 }
 
 onMounted(async () => {
+  const queryProjectId = Number(route.query.project_id)
+  if (queryProjectId && queryProjectId !== project.currentProjectId) {
+    project.switchProject(queryProjectId)
+  }
   await Promise.all([load(), loadPipelines()])
   const queryId = Number(route.query.open)
   if (queryId) openDetail(queryId)
@@ -234,12 +258,16 @@ onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
 })
 
-watch(team.epoch, () => {
-  page.value = 1
-  closeDetail()
-  load()
-  loadPipelines()
-})
+watch(
+  () => [team.epoch, project.epoch],
+  () => {
+    page.value = 1
+    filters.value.pipeline_id = ''
+    closeDetail()
+    load()
+    loadPipelines()
+  }
+)
 </script>
 
 <template>
@@ -249,7 +277,7 @@ watch(team.epoch, () => {
         <nav class="u-label page__crumb">协作平台 / 交付部署 / 部署记录</nav>
         <h1 class="display">部署记录</h1>
         <p class="u-muted page__lead">
-          每一次流水线运行都会留痕：分支、提交、操作人、每个阶段的结果与完整日志。
+          当前项目「{{ project.currentProject?.name || '未选择' }}」的发布留痕：分支、提交、操作人、阶段结果与完整日志。
         </p>
       </div>
       <div class="page__head-right">
@@ -501,6 +529,7 @@ watch(team.epoch, () => {
               v-if="detail.has_log"
               :team-id="teamId"
               :deployment-id="detail.id"
+              :project-id="project.currentProjectId"
               @update="onLogUpdate"
               @finished="onLogFinished"
             />

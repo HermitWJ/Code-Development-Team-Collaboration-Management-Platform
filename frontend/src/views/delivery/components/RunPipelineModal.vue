@@ -35,7 +35,7 @@ const finishedStatus = computed(() => deployment.value?.status || '')
 async function loadBranches() {
   loading.value = true
   try {
-    const data = await deliveryApi.branchOptions(props.teamId, props.pipeline.id)
+    const data = await deliveryApi.branchOptions(props.teamId, props.pipeline.id, { project_id: props.pipeline.project_id || props.pipeline.project })
     options.value = data.results || []
     if (!data.results?.some((row) => row.name === branch.value)) {
       branch.value = data.production_branch || data.default_branch
@@ -77,6 +77,7 @@ async function startDeploy() {
     const dep = await deliveryApi.runPipeline(props.teamId, props.pipeline.id, {
       branch: branch.value.trim(),
       note: note.value.trim(),
+      project_id: props.pipeline.project_id || props.pipeline.project,
     })
     deployment.value = dep
     phase.value = 'running'
@@ -217,7 +218,7 @@ onMounted(syncBranches)
       </template>
 
       <template v-else>
-        <DeployLog
+        <DeployLog :project-id="props.pipeline.project_id || props.pipeline.project" 
           :team-id="teamId"
           :deployment-id="deployment.id"
           @update="onUpdated"
