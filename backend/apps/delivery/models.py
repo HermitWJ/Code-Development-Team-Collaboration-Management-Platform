@@ -25,15 +25,6 @@ def normalize_work_dir(value):
     return posixpath.normpath(text)
 
 
-def work_dir_variants(value):
-    """查询兼容历史未归一化数据（如尾斜杠）时使用的候选值。"""
-
-    raw = str(value or "").strip()
-    norm = normalize_work_dir(raw)
-    values = {raw, norm}
-    if norm and norm != "/":
-        values.add(norm + "/")
-    return sorted(v for v in values if v)
 
 
 class DeployServer(models.Model):
@@ -279,6 +270,10 @@ class Pipeline(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.environment})"
+
+    def save(self, *args, **kwargs):
+        self.work_dir = normalize_work_dir(self.work_dir)
+        super().save(*args, **kwargs)
 
     def branch_whitelist(self):
         allow = [b for b in (self.allowed_branches or []) if b]

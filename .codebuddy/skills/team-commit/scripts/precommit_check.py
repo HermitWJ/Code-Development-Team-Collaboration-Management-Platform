@@ -261,16 +261,20 @@ def main() -> int:
     # 基线对齐：本仓库前后端同仓，开发分支落后 main 时，工作目录里的
     # 另一半代码也是旧的（2026-11-30 教训：旧基线跑出新前端，后端 404/403）
     if branch not in PROTECTED_BRANCHES:
-        fetch = subprocess.run(
-            [
-                sys.executable,
-                str(Path(__file__).resolve().with_name("git_with_proxy.py")),
-                "fetch", "origin", "main",
-            ],
-            cwd=root, capture_output=True, text=True, timeout=120, check=False,
-        )
-        ref = "origin/main" if fetch.returncode == 0 else "main"
-        note = "" if fetch.returncode == 0 else "（fetch 失败，按本地 main 判断）"
+        try:
+            fetch = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).resolve().with_name("git_with_proxy.py")),
+                    "fetch", "origin", "main",
+                ],
+                cwd=root, capture_output=True, text=True, timeout=120, check=False,
+            )
+            fetch_ok = fetch.returncode == 0
+        except subprocess.TimeoutExpired:
+            fetch_ok = False
+        ref = "origin/main" if fetch_ok else "main"
+        note = "" if fetch_ok else "（fetch 失败，按本地 main 判断）"
         behind = git(root, "rev-list", "--count", f"HEAD..{ref}")
         if behind and behind != "0":
             results.append(

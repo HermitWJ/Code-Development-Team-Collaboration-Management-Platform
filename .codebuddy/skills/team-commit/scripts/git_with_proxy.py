@@ -46,6 +46,32 @@ COMMON_PROXY_PORTS = (
     8889, 8888, 8080, 8087, 8118, 9050, 9051, 1086, 2080,
 )
 
+# 单次 git 尝试超时上限与代理重试上限，保证整条回退链在外层 120s 预算内收敛
+GIT_TIMEOUT_SECONDS = 20
+MAX_PROXY_RETRIES = 3
+GIT_LOW_SPEED_CONFIG = ("-c", "http.lowSpeedLimit=1024", "-c", "http.lowSpeedTime=15")
+
+
+def _run_git(argv: list[str], cwd: str | None) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout or ""
+        err = exc.stderr or ""
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", errors="replace")
+        if isinstance(err, bytes):
+            err = err.decode("utf-8", errors="replace")
+        err += f"\n[team-commit] git network timed out after {GIT_TIMEOUT_SECONDS}s\n"
+        return subprocess.CompletedProcess(argv, returncode=124, stdout=out, stderr=err)
+
 
 def _is_github_remote(root_args: list[str]) -> bool:
     for arg in root_args:
@@ -60,7 +86,7 @@ def _is_github_remote(root_args: list[str]) -> bool:
             check=False,
         ).stdout
         return "github.com" in url
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
@@ -144,9 +170,7 @@ def find_working_local_proxies() -> list[str]:
 
 
 def run_with_local_proxy_fallback(args: list[str], cwd: str | None = None) -> int:
-    first = subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, check=False
-    )
+    first = _run_git(["git", *GIT_LOW_SPEED_CONFIG, *args], cwd=cwd)
     combined = (first.stdout or "") + (first.stderr or "")
     if first.returncode == 0:
         sys.stdout.write(first.stdout or "")
@@ -159,14 +183,11 @@ def run_with_local_proxy_fallback(args: list[str], cwd: str | None = None) -> in
     if not _is_network_error(combined) or not _is_github_remote(args):
         return first.returncode
 
-    for proxy in find_working_local_proxies():
+    for proxy in find_working_local_proxies()[:MAX_PROXY_RETRIES]:
         print(f"[team-commit] GitHub 网络异常，尝试本地代理 {proxy}", file=sys.stderr)
-        retry = subprocess.run(
-            ["git", "-c", f"http.proxy={proxy}", *args],
+        retry = _run_git(
+            ["git", *GIT_LOW_SPEED_CONFIG, "-c", f"http.proxy={proxy}", *args],
             cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=False,
         )
         sys.stdout.write(retry.stdout or "")
         sys.stderr.write(retry.stderr or "")
@@ -175,7 +196,9 @@ def run_with_local_proxy_fallback(args: list[str], cwd: str | None = None) -> in
 
     # 本地代理均不可用时回退默认方式再试一次
     print("[team-commit] 本地代理不可用，回退默认网络方式重试", file=sys.stderr)
-    last = subprocess.run(["git", *args], cwd=cwd)
+    last = _run_git(["git", *GIT_LOW_SPEED_CONFIG, *args], cwd=cwd)
+    sys.stdout.write(last.stdout or "")
+    sys.stderr.write(last.stderr or "")
     return last.returncode
 
 

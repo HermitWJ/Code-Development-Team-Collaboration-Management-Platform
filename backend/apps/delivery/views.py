@@ -23,7 +23,6 @@ from apps.delivery.models import (
     Deployment,
     Pipeline,
     normalize_work_dir,
-    work_dir_variants,
 )
 from apps.delivery.presets import STAGE_PRESETS
 from apps.delivery.providers import INSTALL_HINTS, OS_FAMILIES, PROVIDERS
@@ -157,9 +156,7 @@ def _check_work_dir_isolation(team, project, server, work_dir, exclude_id=None):
 
     norm = normalize_work_dir(work_dir)
     queryset = (
-        Pipeline.objects.filter(
-            team=team, server=server, work_dir__in=work_dir_variants(norm)
-        )
+        Pipeline.objects.filter(team=team, server=server)
         .exclude(pk=exclude_id)
         .filter(~_Q(project=project))
         .only("id", "name", "work_dir")

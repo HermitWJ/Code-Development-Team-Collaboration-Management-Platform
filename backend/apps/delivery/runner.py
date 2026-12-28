@@ -26,7 +26,7 @@ from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 
 from apps.common.exceptions import ApiError
-from apps.delivery.models import Deployment, Pipeline, work_dir_variants
+from apps.delivery.models import Deployment, Pipeline, normalize_work_dir
 from apps.delivery import deploy_script
 from apps.delivery.remote import RemoteShell
 from apps.notifications.events import EVENT_DEPLOY_FAILED
@@ -300,10 +300,6 @@ def start_deployment(pipeline, branch, user, trigger=Deployment.TRIGGER_MANUAL,
         project_q = Q(project_id=pipeline.project_id) | Q(
             pipeline__project_id=pipeline.project_id
         )
-        workdir_q = Q(
-            pipeline__server_id=pipeline.server_id,
-            pipeline__work_dir__in=work_dir_variants(pipeline.work_dir),
-        )
         busy_project = active.filter(project_q).first()
         if busy_project is not None:
             raise ApiError(
@@ -312,7 +308,18 @@ def start_deployment(pipeline, branch, user, trigger=Deployment.TRIGGER_MANUAL,
                 "当前项目已有部署任务正在执行，请等待其结束",
                 {"deployment_id": busy_project.id, "scope": "project"},
             )
-        busy_dir = active.filter(workdir_q).first()
+        norm_work_dir = normalize_work_dir(pipeline.work_dir)
+        busy_dir = next(
+            (
+                row
+                for row in active.select_related("pipeline")
+                .only("id", "pipeline__server_id", "pipeline__work_dir")
+                if row.pipeline
+                and row.pipeline.server_id == pipeline.server_id
+                and normalize_work_dir(row.pipeline.work_dir) == norm_work_dir
+            ),
+            None,
+        )
         if busy_dir is not None:
             raise ApiError(
                 409,

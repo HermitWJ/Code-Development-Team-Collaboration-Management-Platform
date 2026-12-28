@@ -192,6 +192,30 @@ class PipelineProjectIsolationTests(DeliveryTestBase):
         )
         self.assertEqual(legacy_dup.status_code, 409, legacy_dup.data)
 
+        # ORM save 会归一化 ./ 与双斜杠；绕过 save 的存量非规范行同样不能撞目录
+        saved = Pipeline.objects.create(
+            team=self.team,
+            project=self.project_a,
+            name="ORM目录归一化",
+            work_dir="/srv/orm/./alias//",
+        )
+        saved.refresh_from_db()
+        self.assertEqual(saved.work_dir, "/srv/orm/alias")
+        for legacy_value in ("/srv/./shared", "/srv//shared"):
+            Pipeline.objects.filter(pk=resp.data["id"]).update(work_dir=legacy_value)
+            for candidate in ("/srv/shared", "/srv/./shared/"):
+                legacy_resp = self.client.post(
+                    f"{self.base}/pipelines/",
+                    self.make_payload(
+                        name="撞非规范历史目录",
+                        project=self.project_b.id,
+                        work_dir=candidate,
+                    ),
+                    format="json",
+                )
+                self.assertEqual(legacy_resp.status_code, 409, (legacy_value, legacy_resp.data))
+                self.assertEqual(legacy_resp.data["code"], "WORK_DIR_CONFLICT")
+
     def test_start_deployment_workdir_busy_matches_trailing_slash_variants(self):
         from apps.common.exceptions import ApiError
 
@@ -221,13 +245,49 @@ class PipelineProjectIsolationTests(DeliveryTestBase):
             branch="master",
             status=Deployment.STATUS_RUNNING,
         )
-        # 让活动任务的 project 快照为空，确保只由 workdir_q（而非 project_q）触发互斥
+        # 让活动任务的 project 快照为空，确保只由工作目录互斥（而非项目互斥）触发
         Deployment.objects.filter(pipeline=p1).update(project_id=None)
-        from apps.delivery.models import work_dir_variants
+        for stored_dir in ("/srv/race/", "/srv/./race", "/srv//race"):
+            Pipeline.objects.filter(pk=p1.pk).update(work_dir=stored_dir)
+            with self.assertRaises(ApiError) as ctx:
+                runner.start_deployment(p2, "master", self.user)
+            self.assertEqual(ctx.exception.http_status, 409, stored_dir)
+            self.assertEqual(ctx.exception.code, "DEPLOY_BUSY")
+            self.assertEqual(ctx.exception.detail.get("scope"), "work_dir")
 
-        self.assertEqual(work_dir_variants("/srv/race"), ["/srv/race", "/srv/race/"])
-        with self.assertRaises(ApiError) as ctx:
-            runner.start_deployment(p2, "master", self.user)
-        self.assertEqual(ctx.exception.http_status, 409)
-        self.assertEqual(ctx.exception.code, "DEPLOY_BUSY")
-        self.assertEqual(ctx.exception.detail.get("scope"), "work_dir")
+    def test_worker_claim_blocks_legacy_non_normalized_work_dir(self):
+        from apps.delivery.management.commands.run_deploy_worker import (
+            Command as WorkerCommand,
+        )
+
+        p1 = Pipeline.objects.create(
+            team=self.team, project=self.project_a, name="占用目录", work_dir="/srv/occupy"
+        )
+        p2 = Pipeline.objects.create(
+            team=self.team, project=self.project_b, name="待领目录", work_dir="/srv/occupy/"
+        )
+        running = Deployment.objects.create(
+            team=self.team,
+            project=self.project_a,
+            pipeline=p1,
+            pipeline_name=p1.name,
+            branch="master",
+            status=Deployment.STATUS_RUNNING,
+        )
+        queued = Deployment.objects.create(
+            team=self.team,
+            project=self.project_b,
+            pipeline=p2,
+            pipeline_name=p2.name,
+            branch="master",
+            status=Deployment.STATUS_QUEUED,
+        )
+        Deployment.objects.filter(pk=running.pk).update(
+            project_id=None, pipeline=p1
+        )
+        Pipeline.objects.filter(pk=p1.pk).update(work_dir="/srv/./occupy")
+        self.assertIsNone(WorkerCommand()._claim())
+        Pipeline.objects.filter(pk=p1.pk).update(work_dir="/srv/other")
+        claimed = WorkerCommand()._claim()
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed.pk, queued.pk)
