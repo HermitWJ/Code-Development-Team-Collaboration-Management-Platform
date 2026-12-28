@@ -26,7 +26,7 @@ from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 
 from apps.common.exceptions import ApiError
-from apps.delivery.models import Deployment, Pipeline
+from apps.delivery.models import Deployment, Pipeline, work_dir_variants
 from apps.delivery import deploy_script
 from apps.delivery.remote import RemoteShell
 from apps.notifications.events import EVENT_DEPLOY_FAILED
@@ -302,7 +302,7 @@ def start_deployment(pipeline, branch, user, trigger=Deployment.TRIGGER_MANUAL,
         )
         workdir_q = Q(
             pipeline__server_id=pipeline.server_id,
-            pipeline__work_dir=pipeline.work_dir,
+            pipeline__work_dir__in=work_dir_variants(pipeline.work_dir),
         )
         busy_project = active.filter(project_q).first()
         if busy_project is not None:

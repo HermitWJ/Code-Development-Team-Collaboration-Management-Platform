@@ -18,7 +18,13 @@ from apps.common.exceptions import ApiError
 from apps.common.mixins import TeamContextMixin
 from apps.common.permissions import MANAGER_ROLES, IsTeamMember
 from apps.delivery import deploy_script, remote
-from apps.delivery.models import DeployServer, Deployment, Pipeline
+from apps.delivery.models import (
+    DeployServer,
+    Deployment,
+    Pipeline,
+    normalize_work_dir,
+    work_dir_variants,
+)
 from apps.delivery.presets import STAGE_PRESETS
 from apps.delivery.providers import INSTALL_HINTS, OS_FAMILIES, PROVIDERS
 from apps.delivery.runner import read_log, request_cancel, start_deployment
@@ -149,25 +155,41 @@ def _check_work_dir_isolation(team, project, server, work_dir, exclude_id=None):
     """不同项目不得共用同一个检出工作目录，否则 git reset / 构建会互相踩踏。"""
     from django.db.models import Q as _Q
 
-    queryset = Pipeline.objects.filter(
-        team=team, work_dir=work_dir, server=server
-    ).exclude(pk=exclude_id)
-    conflict = queryset.filter(~_Q(project=project)).first()
+    norm = normalize_work_dir(work_dir)
+    queryset = (
+        Pipeline.objects.filter(
+            team=team, server=server, work_dir__in=work_dir_variants(norm)
+        )
+        .exclude(pk=exclude_id)
+        .filter(~_Q(project=project))
+        .only("id", "name", "work_dir")
+    )
+    conflict = next(
+        (row for row in queryset if normalize_work_dir(row.work_dir) == norm),
+        None,
+    )
     if conflict is not None:
         raise ApiError(
             409,
             "WORK_DIR_CONFLICT",
-            f"工作目录 {work_dir} 已被其它项目流水线「{conflict.name}」使用，请为不同项目使用独立目录",
+            f"工作目录 {norm} 已被其它项目流水线「{conflict.name}」使用，请为不同项目使用独立目录",
         )
 
 
-def _apply_binding_to_stages(stages, server, auto_rollback):
+def _apply_binding_to_stages(stages, server, auto_rollback, auto_rollback_yielded=False):
     binding = ((server.facts or {}).get("deploy_binding") or {}) if server else {}
     caps = binding.get("capabilities") or {}
-    if not caps:
-        return stages, auto_rollback
     rows, rb, _ = deploy_script.apply_capabilities(stages, caps)
-    return rows, (rb if rb is not None else auto_rollback)
+    if caps.get("manages_rollback"):
+        next_rb = False
+        next_yielded = bool(auto_rollback_yielded or auto_rollback)
+    elif auto_rollback_yielded:
+        next_rb = True
+        next_yielded = False
+    else:
+        next_rb = rb if rb is not None else auto_rollback
+        next_yielded = False
+    return rows, next_rb, next_yielded
 
 
 def _get_server(team_id, server_id):
@@ -602,13 +624,15 @@ class PipelineListCreateView(TeamContextMixin, APIView):
         binding = ((server.facts or {}).get("deploy_binding") or {}) if server else {}
         if not engine_script and binding.get("script"):
             engine_script = binding["script"]
-        if binding.get("capabilities"):
-            stages, auto_rollback = _apply_binding_to_stages(stages, server, auto_rollback)
+        stages, auto_rollback, auto_rollback_yielded = _apply_binding_to_stages(
+            stages, server, auto_rollback
+        )
 
         save_kwargs = {}
         if "stages" in serializer.validated_data or stages:
             save_kwargs["stages"] = stages
         save_kwargs["auto_rollback"] = auto_rollback
+        save_kwargs["auto_rollback_yielded"] = auto_rollback_yielded
         save_kwargs["engine_script"] = engine_script
         pipeline = serializer.save(
             team=team,
@@ -668,18 +692,30 @@ class PipelineDetailView(TeamContextMixin, APIView):
         if not engine_script and binding.get("script"):
             engine_script = binding["script"]
         auto_rollback = serializer.validated_data.get("auto_rollback", pipeline.auto_rollback)
+        auto_rollback_yielded = pipeline.auto_rollback_yielded
+        if serializer.validated_data.get("auto_rollback") is True:
+            # 用户显式打开自动回滚，视为手动确认而非引擎让位
+            auto_rollback_yielded = False
         stages = serializer.validated_data.get("stages", pipeline.stages or [])
-        apply_caps = bool(request.data.get("apply_capabilities")) or (
-            "server" in request.data and bool(binding.get("capabilities"))
+        has_yielded = auto_rollback_yielded or any(
+            isinstance(row, dict) and row.get("yielded_by_capability") for row in stages
+        )
+        apply_caps = (
+            bool(request.data.get("apply_capabilities"))
+            or "server" in request.data
+            or (has_yielded and "stages" in serializer.validated_data)
         )
         if apply_caps:
-            stages, auto_rollback = _apply_binding_to_stages(stages, server, auto_rollback)
+            stages, auto_rollback, auto_rollback_yielded = _apply_binding_to_stages(
+                stages, server, auto_rollback, auto_rollback_yielded
+            )
 
         save_kwargs = {
             "project": project,
             "server": server,
             "engine_script": engine_script,
             "auto_rollback": auto_rollback,
+            "auto_rollback_yielded": auto_rollback_yielded,
         }
         if apply_caps or "stages" in serializer.validated_data:
             save_kwargs["stages"] = stages

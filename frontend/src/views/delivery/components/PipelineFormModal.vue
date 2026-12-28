@@ -37,6 +37,7 @@ const form = ref({
   deploy_target: props.pipeline?.deploy_target || '',
   health_check_url: props.pipeline?.health_check_url || '',
   auto_rollback: props.pipeline?.auto_rollback ?? true,
+  auto_rollback_yielded: props.pipeline?.auto_rollback_yielded ?? false,
   enabled: props.pipeline?.enabled ?? true,
 })
 const allowedText = ref((props.pipeline?.allowed_branches || []).join(', '))
@@ -68,33 +69,47 @@ function syncTargetDefaults() {
   }
 }
 
-function applyEngineCapabilities(notify = true) {
-  const caps = bindingCapabilities.value
+function applyEngineCapabilities(notify = true, capsOverride) {
+  const caps = capsOverride !== undefined ? capsOverride : bindingCapabilities.value
   if (!caps) {
     if (notify) toast.notify('所选服务器还没有下发或绑定部署引擎，无能力标签可用', { tone: 'error' })
     return
   }
   let disabledCount = 0
+  let restoredCount = 0
   stages.value = stages.value.map((stage) => {
     const key = (stage.key || '').toLowerCase()
     const command = stage.command || ''
     const isEngine = command.includes('{script}') || command.includes('deploy.sh')
+    const isGitDup = Boolean(
+      caps.manages_git && !isEngine && (['pull', 'checkout', 'fetch'].includes(key) || command.trim().startsWith('git '))
+    )
+    const isHealthDup = Boolean(caps.manages_health_check && !isEngine && (stage.type === 'http' || key === 'health'))
+    const shouldYield = isGitDup || isHealthDup
     let next = { ...stage }
-    if (caps.manages_git && !isEngine && (['pull', 'checkout', 'fetch'].includes(key) || command.trim().startsWith('git '))) {
-      next = { ...next, enabled: false }
+    if (shouldYield && (next.yielded_by_capability || next.enabled !== false)) {
+      next = { ...next, enabled: false, yielded_by_capability: true }
       disabledCount += 1
-    }
-    if (caps.manages_health_check && !isEngine && (stage.type === 'http' || key === 'health')) {
-      next = { ...next, enabled: false }
-      disabledCount += 1
+    } else if (!shouldYield && next.yielded_by_capability) {
+      next = { ...next, enabled: true }
+      delete next.yielded_by_capability
+      restoredCount += 1
     }
     return next
   })
-  if (caps.manages_rollback) form.value.auto_rollback = false
+  let rbRestored = false
+  if (caps.manages_rollback) {
+    if (form.value.auto_rollback) form.value.auto_rollback_yielded = true
+    form.value.auto_rollback = false
+  } else if (form.value.auto_rollback_yielded) {
+    form.value.auto_rollback = true
+    form.value.auto_rollback_yielded = false
+    rbRestored = true
+  }
   if (notify) {
     toast.notify(
-      disabledCount || caps.manages_rollback
-        ? `已按引擎能力让位：停用 ${disabledCount} 个重复阶段${caps.manages_rollback ? '，并关闭平台自动回退' : ''}`
+      disabledCount || restoredCount || caps.manages_rollback || rbRestored
+        ? `已按引擎能力调整：停用 ${disabledCount} 个、恢复 ${restoredCount} 个阶段${caps.manages_rollback ? '，并关闭平台自动回退' : rbRestored ? '，并恢复平台自动回退' : ''}`
         : '当前引擎能力标签无需精简已有阶段'
     )
   }
@@ -122,7 +137,10 @@ function fillEngineCommand() {
 
 function onServerChange() {
   const server = selectedServer.value
-  if (!server) return
+  if (!server) {
+    applyEngineCapabilities(false, {})
+    return
+  }
   if (!form.value.repo_url && server.repo_url) {
     form.value.repo_url = server.repo_url
   }
@@ -137,8 +155,8 @@ function onServerChange() {
       form.value.deploy_target = targets.length === 1 ? targets[0].name : ''
     }
     syncTargetDefaults()
-    applyEngineCapabilities(false)
   }
+  applyEngineCapabilities(false, binding?.capabilities || {})
 }
 
 function splitList(text) {
@@ -235,6 +253,7 @@ async function submit() {
     deploy_target: form.value.deploy_target.trim(),
     health_check_url: form.value.health_check_url.trim(),
     auto_rollback: form.value.auto_rollback,
+    auto_rollback_yielded: !!form.value.auto_rollback_yielded,
     enabled: form.value.enabled,
     stages: stages.value.map((stage, index) => ({
       key: stage.key || `s${index + 1}`,
@@ -244,6 +263,9 @@ async function submit() {
       timeout: Number(stage.timeout) || 600,
       optional: !!stage.optional,
       enabled: stage.enabled !== false,
+      ...(stage.enabled === false && stage.yielded_by_capability
+        ? { yielded_by_capability: true }
+        : {}),
       ...(stage.type === 'http'
         ? { expect: Number(stage.expect) || 200 }
         : {}),
@@ -411,7 +433,7 @@ onMounted(loadProjects)
         </div>
         <div class="form-switches">
           <label class="switch">
-            <input v-model="form.auto_rollback" type="checkbox" />
+            <input v-model="form.auto_rollback" type="checkbox" @change="form.auto_rollback_yielded = false" />
             <span>失败自动回退生产分支</span>
           </label>
           <label class="switch">
@@ -466,7 +488,7 @@ onMounted(loadProjects)
                 <input
                   type="checkbox"
                   :checked="stage.enabled !== false"
-                  @change="stage.enabled = $event.target.checked"
+                  @change="stage.enabled = $event.target.checked; delete stage.yielded_by_capability"
                 />
                 <span>{{ stage.enabled === false ? '已停用（执行时跳过）' : '启用该阶段' }}</span>
               </label>

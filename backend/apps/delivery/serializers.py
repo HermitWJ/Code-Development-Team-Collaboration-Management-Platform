@@ -1,6 +1,11 @@
 from rest_framework import serializers
 
-from apps.delivery.models import DeployServer, Deployment, Pipeline
+from apps.delivery.models import (
+    DeployServer,
+    Deployment,
+    Pipeline,
+    normalize_work_dir,
+)
 from apps.delivery.runner import is_valid_branch
 
 MAX_STAGES = 30
@@ -321,6 +326,8 @@ def _clean_stage(stage, index):
         "optional": bool(stage.get("optional")),
         "enabled": stage.get("enabled") is not False,
     }
+    if not payload["enabled"] and stage.get("yielded_by_capability"):
+        payload["yielded_by_capability"] = True
     if kind == "http":
         try:
             payload["expect"] = int(stage.get("expect") or 200)
@@ -370,6 +377,7 @@ class PipelineSerializer(serializers.ModelSerializer):
             "deploy_target",
             "health_check_url",
             "auto_rollback",
+            "auto_rollback_yielded",
             "enabled",
             "last_status",
             "last_status_label",
@@ -414,7 +422,7 @@ class PipelineSerializer(serializers.ModelSerializer):
         return name
 
     def validate_work_dir(self, value):
-        work_dir = (value or "").strip()
+        work_dir = normalize_work_dir(value)
         if not work_dir:
             raise serializers.ValidationError("请填写服务器上的工作目录")
         if len(work_dir) > 255 or not _valid_abs_path(work_dir):

@@ -17,7 +17,7 @@ from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 
-from apps.delivery.models import Deployment
+from apps.delivery.models import Deployment, work_dir_variants
 from apps.delivery.runner import execute_deployment, reap_stale_all
 
 
@@ -128,7 +128,9 @@ class Command(BaseCommand):
                 )
                 workdir_q = Q(
                     pipeline__server_id=candidate.pipeline.server_id if candidate.pipeline else None,
-                    pipeline__work_dir=candidate.pipeline.work_dir if candidate.pipeline else "",
+                    pipeline__work_dir__in=work_dir_variants(
+                        candidate.pipeline.work_dir if candidate.pipeline else ""
+                    ),
                 )
                 conflict = (
                     Deployment.objects.filter(status=Deployment.STATUS_RUNNING)

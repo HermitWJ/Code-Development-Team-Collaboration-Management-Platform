@@ -1,6 +1,8 @@
 """部署脚本上传与下发的单元测试。"""
 
 import shlex
+import shutil
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
@@ -29,6 +31,8 @@ class _FakeSFTP:
 
     def open(self, path, mode="r"):
         files = self.files
+        if "r" in mode and path not in files:
+            raise OSError("missing")
 
         class _Handle:
             def __enter__(self):
@@ -39,6 +43,9 @@ class _FakeSFTP:
 
             def write(self, data):
                 files[path] = data if isinstance(data, bytes) else data.encode("utf-8")
+
+            def read(self):
+                return files.get(path, b"")
 
         return _Handle()
 
@@ -83,11 +90,17 @@ class _FakeShell:
 
         if "manifest.txt" in command and "ROLLBACK_OK" in command:
             bdir = shlex.split("B=" + command.split("B=", 1)[1].splitlines()[0])[0][2:]
+            root_line = [l for l in command.splitlines() if l.startswith("ROOT=")][0]
+            root = shlex.split(root_line)[0].split("=", 1)[1]
             manifest = files.get(f"{bdir}/manifest.txt", b"").decode()
             for target in manifest.splitlines():
                 backup_file = f"{bdir}/files/{target.lstrip('/')}"
                 if backup_file in files:
                     files[target] = files[backup_file]
+            created = files.get(f"{bdir}/created.txt", b"").decode()
+            for target in created.splitlines():
+                if target.startswith(root + "/") and ".." not in target:
+                    files.pop(target, None)
             return 0, "ROLLBACK_OK"
 
         if "manifest.txt" in command and "created.txt" in command:
@@ -109,10 +122,13 @@ class _FakeShell:
                         files[dst] = files[src]
                     continue
                 if line.startswith("printf "):
-                    target_part, dest_part = line.split(" >> ", 1)
-                    target = shlex.split(target_part.split(" ", 2)[2])[0]
+                    is_append = " >> " in line
+                    sep = " >> " if is_append else " > "
+                    target_part, dest_part = line.split(sep, 1)
+                    args = shlex.split(target_part[len("printf "):])
+                    target = args[1] if len(args) > 1 else ""
                     dest = shlex.split(dest_part)[0]
-                    prev = files.get(dest, b"").decode()
+                    prev = files.get(dest, b"").decode() if is_append else ""
                     files[dest] = (prev + target + "\n").encode()
             return 0, ""
 
@@ -129,6 +145,29 @@ class _FakeShell:
 
 
 class DeployScriptUploadTests(TestCase):
+    def test_shell_scripts_missing_option_value_exit_without_hang(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("当前环境无 bash")
+        scripts_dir = remote.local_skill_root() / "scripts"
+        env = {"PATH": "/usr/bin:/bin", "COLLAB_ROOT": "/nonexistent-collab-root"}
+        for script, tail in (
+            ("deploy.sh", ["all", "--target"]),
+            ("deploy.sh", ["all", "--branch"]),
+            ("deploy.sh", ["all", "--target-conf"]),
+            ("deploy.sh", ["all", "--config"]),
+            ("deploy.sh", ["all", "--stable"]),
+            ("entry.sh", ["all", "--target"]),
+        ):
+            proc = subprocess.run(
+                [bash, str(scripts_dir / script), *tail],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                env=env,
+            )
+            self.assertEqual(proc.returncode, 2, (script, tail, proc.stdout, proc.stderr))
+
     def test_normalize_target_preserves_dot_venv_and_validates_args(self):
         target = deploy_script.normalize_target(
             {
@@ -255,3 +294,116 @@ class DeployScriptUploadTests(TestCase):
         self.assertEqual(files, before)
         self.assertEqual(result["script"], legacy)
         self.assertEqual(self.server.facts["deploy_binding"]["mode"], "existing")
+
+    def test_keep_preserve_entry_for_custom_and_builtin_writes_no_targets(self):
+        files = _FakeShell.shared_files
+        entry = "/www/wwwroot/deploy/deploy.sh"
+        conf = "/www/wwwroot/deploy/deploy.conf"
+        target_conf = "/www/wwwroot/deploy/targets/new.conf"
+        original = b"#!/usr/bin/env bash\necho my-engine \"$@\"\n"
+        custom_engine = "/opt/nky-deploy/scripts/deploy.sh"
+        files[custom_engine] = b"#!/usr/bin/env bash\n"
+
+        for mode in ("custom", "builtin"):
+            files[entry] = original
+            files.pop(conf, None)
+            files.pop(target_conf, None)
+            before_dirs = set(_FakeShell.shared_dirs)
+            result = deploy_script.upload(
+                self.server,
+                {
+                    "mode": mode,
+                    "custom_engine": custom_engine,
+                    "conflict_policy": "keep",
+                    "targets": [{"name": "new", "root_dir": "/srv/nky"}],
+                },
+            )
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(result["preserved_entry"])
+            self.assertEqual(result["mode"], "existing")
+            self.assertEqual(result["targets"], [])
+            self.assertEqual(result["files"], [])
+            self.assertEqual(result["command_template"], f"bash {entry} all --branch {{branch}}")
+            self.assertEqual(files[entry], original)
+            self.assertNotIn(conf, files)
+            self.assertNotIn(target_conf, files)
+            self.assertEqual(_FakeShell.shared_dirs, before_dirs)
+            self.assertEqual(self.server.facts["deploy_binding"]["mode"], "existing")
+            self.assertEqual(self.server.facts["deploy_binding"]["targets"], [])
+
+    def test_rollback_first_upload_removes_created_files_and_binding(self):
+        files = _FakeShell.shared_files
+        result = deploy_script.upload(
+            self.server,
+            {
+                "mode": "builtin",
+                "targets": [{"name": "new", "root_dir": "/srv/app"}],
+            },
+        )
+        self.assertTrue(result["ok"], result)
+        created_paths = [
+            "/www/wwwroot/deploy/deploy.sh",
+            "/www/wwwroot/deploy/deploy.conf",
+            "/www/wwwroot/deploy/.collab/engine/scripts/deploy.sh",
+            "/www/wwwroot/deploy/targets/new.conf",
+        ]
+        for path in created_paths:
+            self.assertIn(path, files)
+        self.assertTrue(self.server.skill_digest)
+        self.assertEqual(self.server.facts["deploy_binding"]["mode"], "builtin")
+
+        rolled = deploy_script.rollback(self.server)
+        self.assertTrue(rolled["ok"], rolled)
+        for path in created_paths:
+            self.assertNotIn(path, files)
+        self.assertNotIn("deploy_binding", self.server.facts)
+        self.assertEqual(self.server.skill_digest, "")
+
+    def test_rollback_between_modes_restores_previous_binding_and_digest(self):
+        files = _FakeShell.shared_files
+        entry = "/www/wwwroot/deploy/deploy.sh"
+        files[entry] = b"#!/usr/bin/env bash\necho custom\n"
+        first = deploy_script.upload(
+            self.server,
+            {
+                "mode": "builtin",
+                "conflict_policy": "overwrite",
+                "targets": [{"name": "new", "root_dir": "/srv/app"}],
+            },
+        )
+        self.assertTrue(first["ok"], first)
+        builtin_entry = files[entry]
+        builtin_digest = self.server.skill_digest
+        builtin_binding = dict(self.server.facts["deploy_binding"])
+
+        files["/opt/custom.sh"] = b"#!/usr/bin/env bash\n"
+        second = deploy_script.upload(
+            self.server,
+            {
+                "mode": "custom",
+                "custom_engine": "/opt/custom.sh",
+                "conflict_policy": "backup",
+                "targets": [
+                    {"name": "new", "root_dir": "/srv/app"},
+                    {"name": "extra", "root_dir": "/srv/extra"},
+                ],
+            },
+        )
+        self.assertTrue(second["ok"], second)
+        self.assertIn(b"ENGINE=custom", files["/www/wwwroot/deploy/deploy.conf"])
+        self.assertEqual(self.server.facts["deploy_binding"]["mode"], "custom")
+        self.assertIn("/www/wwwroot/deploy/targets/extra.conf", files)
+
+        rolled = deploy_script.rollback(self.server)
+        self.assertTrue(rolled["ok"], rolled)
+        self.assertEqual(rolled["mode"], "builtin")
+        self.assertEqual(files[entry], builtin_entry)
+        self.assertNotIn("/www/wwwroot/deploy/targets/extra.conf", files)
+        self.assertIn(b"ENGINE=builtin", files["/www/wwwroot/deploy/deploy.conf"])
+        self.assertEqual(self.server.facts["deploy_binding"]["mode"], "builtin")
+        self.assertEqual(self.server.facts["deploy_binding"]["custom_engine"], "")
+        self.assertEqual(self.server.skill_digest, builtin_digest)
+        self.assertEqual(
+            self.server.facts["deploy_binding"]["capabilities"],
+            builtin_binding["capabilities"],
+        )

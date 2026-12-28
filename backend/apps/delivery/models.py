@@ -7,11 +7,33 @@
 3. 日志落文件、只存路径，避免长文本把审计表撑大。
 """
 
+import posixpath
+
 from django.conf import settings
 from django.db import models
 
 from apps.agents import crypto
 from apps.stories.models import Project
+
+
+def normalize_work_dir(value):
+    """归一化服务器侧（POSIX）检出目录：去首尾空白、尾斜杠与冗余 . 段。"""
+
+    text = str(value or "").strip()
+    if not text.startswith("/") or ".." in text.split("/"):
+        return text
+    return posixpath.normpath(text)
+
+
+def work_dir_variants(value):
+    """查询兼容历史未归一化数据（如尾斜杠）时使用的候选值。"""
+
+    raw = str(value or "").strip()
+    norm = normalize_work_dir(raw)
+    values = {raw, norm}
+    if norm and norm != "/":
+        values.add(norm + "/")
+    return sorted(v for v in values if v)
 
 
 class DeployServer(models.Model):
@@ -226,6 +248,8 @@ class Pipeline(models.Model):
     deploy_target = models.CharField(max_length=64, blank=True, default="")
     health_check_url = models.CharField(max_length=255, blank=True, default="")
     auto_rollback = models.BooleanField(default=True)
+    # True 表示 auto_rollback=False 是引擎 manages_rollback 能力让位所致，换引擎后可恢复
+    auto_rollback_yielded = models.BooleanField(default=False)
     enabled = models.BooleanField(default=True)
 
     # ---- 最近一次运行快照（列表页免连表） ----

@@ -137,6 +137,7 @@ function goPage(delta) {
 }
 
 async function openDetail(id) {
+  if (detailLoading.value && openId.value === id) return
   openId.value = id
   if (Number(route.query.open) !== id) {
     router.replace({
@@ -245,7 +246,14 @@ function startPolling() {
 
 onMounted(async () => {
   const queryProjectId = Number(route.query.project_id)
-  if (queryProjectId && queryProjectId !== project.currentProjectId) {
+  if (!project.projects.length) {
+    try {
+      await project.loadProjects(teamId.value)
+    } catch {
+      // 项目列表加载失败时仍尝试按当前上下文渲染
+    }
+  }
+  if (queryProjectId && project.projects.some((row) => row.id === queryProjectId)) {
     project.switchProject(queryProjectId)
   }
   await Promise.all([load(), loadPipelines()])
@@ -260,12 +268,17 @@ onBeforeUnmount(() => {
 
 watch(
   () => [team.epoch, project.epoch],
-  () => {
+  async () => {
     page.value = 1
     filters.value.pipeline_id = ''
-    closeDetail()
-    load()
-    loadPipelines()
+    // 冷启动时 AppShell 异步补齐团队/项目列表会多次触发 epoch；深链目标仍属于当前项目时保留 open 参数
+    const deepLinkId = Number(route.query.open) || 0
+    const deepLinkProjectId = Number(route.query.project_id) || 0
+    const keepDeepLink =
+      deepLinkId && (!deepLinkProjectId || deepLinkProjectId === project.currentProjectId)
+    if (!keepDeepLink) closeDetail()
+    await Promise.all([load(), loadPipelines()])
+    if (keepDeepLink && route.query.open) openDetail(deepLinkId)
   }
 )
 </script>
