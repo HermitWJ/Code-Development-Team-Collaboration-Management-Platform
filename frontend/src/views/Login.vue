@@ -56,11 +56,11 @@ async function submit() {
       </div>
 
       <div class="login__mark" aria-hidden="true">
-        <span class="login__orbit"></span>
-        <svg viewBox="0 0 24 24" fill="none">
-          <path
-            d="M12 1.6c.5 3.4 1.9 5.9 4.4 7.6 1.7 1.2 3.6 1.9 5.6 2.3-3.4.5-5.9 1.9-7.6 4.4-1.2 1.7-1.9 3.6-2.3 5.6-.5-3.4-1.9-5.9-4.4-7.6-1.7-1.2-3.6-1.9-5.6-2.3 3.4-.5 5.9-1.9 7.6-4.4C10.9 5.5 11.6 3.6 12 1.6Z"
-          />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="6" cy="6" r="2.4" />
+          <circle cx="18" cy="6" r="2.4" />
+          <circle cx="12" cy="18" r="2.4" />
+          <path d="M8.4 6h7.2M7.3 8l3.5 7.8M16.7 8l-3.5 7.8" />
         </svg>
       </div>
 
@@ -170,30 +170,22 @@ async function submit() {
 }
 .login__mark {
   position: relative;
-  width: 56px;
-  height: 56px;
+  width: 64px;
+  height: 64px;
   margin: var(--space-8) 0 var(--space-6);
   display: grid;
   place-items: center;
-  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--glass-border));
+  border-radius: 18px;
+  background: var(--card-fill);
+  box-shadow: var(--shadow-2);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  color: var(--accent-strong);
 }
 .login__mark svg {
-  width: 30px;
-  height: 30px;
-  fill: var(--accent);
-  stroke: var(--accent-blue);
-  stroke-width: 0.5;
-  filter: drop-shadow(0 0 14px rgba(70, 211, 174, 0.55));
-  animation: float-soft 6s ease-in-out infinite;
-}
-.login__orbit {
-  position: absolute;
-  inset: -10px;
-  border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-right-color: transparent;
-  border-bottom-color: transparent;
-  animation: orbit-spin 14s linear infinite;
+  width: 34px;
+  height: 34px;
 }
 .login__title {
   font-size: clamp(44px, 5.2vw, 72px);
@@ -250,17 +242,17 @@ async function submit() {
   line-height: 1.7;
 }
 
-/* 玻璃登录卡 */
+/* 液态玻璃登录卡 */
 .login__form {
   position: relative;
   padding: var(--space-8);
   border: 1px solid var(--glass-border);
-  border-radius: var(--radius-xl);
+  border-radius: 24px;
   background: var(--surface-glass);
   backdrop-filter: var(--blur-glass);
   -webkit-backdrop-filter: var(--blur-glass);
   box-shadow: var(--shadow-pop);
-  animation: float-in 800ms var(--ease-spring) 80ms both;
+  animation: float-in 360ms var(--ease-out) both;
 }
 .login__form::before {
   content: "";
@@ -269,22 +261,7 @@ async function submit() {
   border-radius: inherit;
   pointer-events: none;
   background: var(--glass-sheen);
-  opacity: 0.7;
-}
-.login__form::after {
-  content: "";
-  position: absolute;
-  top: -1px;
-  left: 12%;
-  right: 12%;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--accent) 60%, transparent),
-    color-mix(in srgb, var(--accent-blue) 45%, transparent),
-    transparent
-  );
+  opacity: 0.65;
 }
 .login__form-head {
   position: relative;
@@ -324,7 +301,7 @@ async function submit() {
   color: var(--ink-3);
 }
 .login__register a {
-  color: var(--accent-blue);
+  color: var(--accent-strong);
 }
 .login__guide {
   display: block;
@@ -354,11 +331,6 @@ async function submit() {
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0);
-  }
-}
-@keyframes orbit-spin {
-  to {
-    transform: rotate(360deg);
   }
 }
 

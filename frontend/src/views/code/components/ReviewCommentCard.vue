@@ -161,7 +161,7 @@ async function toggleResolved() {
   height: 26px;
   flex: 0 0 26px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--accent-ink);
   font-family: var(--font-mono);
   font-size: 12px;

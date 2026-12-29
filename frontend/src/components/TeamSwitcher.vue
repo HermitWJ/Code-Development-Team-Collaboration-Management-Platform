@@ -62,37 +62,41 @@ function createTeam() {
 .switcher__trigger {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  border: 0;
-  background: transparent;
-  padding: 0;
-  height: var(--topbar-h);
+  gap: var(--space-2);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-raised) 40%, transparent);
+  padding: 0 var(--space-3);
+  height: 36px;
+  transition: background-color var(--t-hover) var(--ease-standard),
+    border-color var(--t-hover) var(--ease-standard);
+}
+.switcher__trigger:hover {
+  border-color: var(--line-lit);
+  background: color-mix(in srgb, var(--bg-raised) 68%, transparent);
 }
 .switcher__name {
-  border-bottom: 1px solid var(--line-base);
-  padding-bottom: 2px;
   font-size: var(--fs-body);
+  font-weight: 550;
   white-space: nowrap;
-}
-.switcher__trigger:hover .switcher__name {
-  border-bottom-color: var(--ink);
 }
 .switcher__slug {
   color: var(--ink-3);
+  font-size: 11px;
 }
 .switcher__caret {
-  color: var(--ink-2);
-  font-size: 16px;
+  color: var(--ink-3);
+  font-size: 14px;
 }
 .switcher__menu {
   position: absolute;
-  top: calc(var(--topbar-h) - 2px);
+  top: calc(100% + 10px);
   left: 0;
   z-index: 30;
-  width: 264px;
+  width: 272px;
   padding: var(--space-2);
   border: 1px solid var(--glass-border);
-  border-radius: var(--radius-md);
+  border-radius: 14px;
   background: var(--surface-glass-strong);
   backdrop-filter: var(--blur-glass);
   -webkit-backdrop-filter: var(--blur-glass);
@@ -149,6 +153,25 @@ function createTeam() {
 @media (max-width: 1040px) {
   .switcher__slug {
     display: none;
+  }
+}
+@media (max-width: 720px) {
+  .switcher {
+    width: 100%;
+    min-width: 0;
+  }
+  .switcher__trigger {
+    width: 100%;
+    min-width: 0;
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .switcher__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 12px;
   }
 }
 </style>

@@ -28,6 +28,10 @@ function startTour() {
 const roleLabel = computed(
   () => ROLE_LABELS[teamStore.myRole] || teamStore.myRole || '—'
 )
+const userName = computed(
+  () => userStore.user?.display_name || userStore.user?.username || '—'
+)
+const userInitial = computed(() => userName.value.slice(0, 1).toUpperCase())
 
 function openTeamSettings() {
   const teamId = teamStore.currentTeamId || teamStore.teams[0]?.id || 0
@@ -60,14 +64,17 @@ async function logout() {
     </div>
     <div class="top__right">
       <button
-        class="btn btn--quiet btn--sm top__help"
+        class="btn btn--quiet top__icon-btn top__help"
         type="button"
         title="页面引导"
         aria-label="页面引导"
         data-tour="help-entry"
         @click="startTour"
       >
-        ?
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M9.6 9a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.1-2.4 3.6M12 17h.01" />
+        </svg>
       </button>
       <NotificationBell />
       <button class="top__manage btn btn--quiet btn--sm" @click="openTeamSettings">
@@ -113,13 +120,11 @@ async function logout() {
       </button>
       <div class="top__who">
         <span class="top__sep"></span>
-        <span class="u-label">角色</span>
-        <span class="top__role u-mono">{{ roleLabel }}</span>
-        <span class="top__sep"></span>
-        <span class="u-label">当前身份</span>
-        <span class="top__name">{{ userStore.user?.display_name || '—' }}</span>
+        <span class="top__avatar" aria-hidden="true">{{ userInitial }}</span>
+        <span class="top__name">{{ userName }}</span>
+        <span class="top__role u-mono" :title="`当前角色：${roleLabel}`">{{ roleLabel }}</span>
       </div>
-      <button class="btn btn--quiet btn--sm" @click="logout">退出</button>
+      <button class="btn btn--quiet btn--sm top__logout" @click="logout">退出</button>
     </div>
   </header>
 </template>
@@ -127,40 +132,27 @@ async function logout() {
 <style scoped>
 .top {
   position: sticky;
-  top: 0;
+  top: 12px;
   z-index: 20;
-  height: var(--topbar-h);
-  flex: 0 0 var(--topbar-h);
+  height: calc(var(--topbar-h) - 4px);
+  flex: 0 0 calc(var(--topbar-h) - 4px);
+  margin: 12px var(--space-4) 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-6);
-  padding: 0 var(--margin);
-  border-bottom: 1px solid var(--glass-border);
+  gap: var(--space-4);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
   background: var(--surface-glass);
   backdrop-filter: var(--blur-glass);
   -webkit-backdrop-filter: var(--blur-glass);
-}
-.top::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--accent) 32%, transparent) 22%,
-    color-mix(in srgb, var(--accent-blue) 30%, transparent) 62%,
-    transparent
-  );
-  pointer-events: none;
+  box-shadow: var(--shadow-1);
 }
 .top__left {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-3);
   min-width: 0;
 }
 .top__slot {
@@ -171,60 +163,125 @@ async function logout() {
 .top__right {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   font-size: var(--fs-body);
   flex: 0 0 auto;
 }
 .top__sep {
   width: 1px;
-  height: 16px;
+  height: 20px;
   background: var(--line-base);
 }
-.top__who {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
+.top__icon-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 10px;
+  color: var(--ink-2);
 }
-.top__name {
-  white-space: nowrap;
-}
-.top__role {
-  color: var(--ink);
-  padding: 1px 8px;
-  border: 1px solid var(--line-hair);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+.top__icon-btn svg {
+  width: 16px;
+  height: 16px;
 }
 .top__theme {
-  border: 1px solid var(--line-base);
-  min-width: 74px;
-}
-.top__help {
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--line-base);
-  border-radius: var(--radius-pill);
-  color: var(--ink-2);
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-.top__help:hover {
-  color: var(--ink);
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--line-base));
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--bg-raised) 38%, transparent);
+  min-width: 72px;
+  border-radius: 10px;
 }
 .top__theme svg {
   width: 14px;
   height: 14px;
 }
-@media (max-width: 1240px) {
+.top__who {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: var(--space-1);
+}
+.top__avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  border-radius: 50%;
+  background: var(--accent-grad-soft);
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 650;
+}
+.top__name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+.top__role {
+  padding: 1px 8px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--ink-2);
+  font-size: 11px;
+}
+.top__logout {
+  color: var(--ink-3);
+}
+.top__logout:hover {
+  color: var(--signal-error);
+}
+@media (max-width: 1280px) {
+  .top__name,
+  .top__role {
+    display: none;
+  }
+}
+@media (max-width: 1100px) {
   .top__who {
     display: none;
   }
 }
 @media (max-width: 992px) {
+  .top {
+    top: 8px;
+    margin: 8px var(--space-3) 0;
+  }
   .top__manage {
     display: none;
+  }
+}
+@media (max-width: 720px) {
+  .top {
+    margin: 8px 8px 0;
+    padding: 0 6px;
+    gap: 6px;
+  }
+  .top__left {
+    flex: 1 1 auto;
+    gap: 6px;
+  }
+  .top__left > .top__sep,
+  .top__help {
+    display: none;
+  }
+  .top__slot {
+    flex: 1 1 0;
+    max-width: 88px;
+  }
+  .top__right {
+    gap: 3px;
+  }
+  .top__theme {
+    min-width: 32px;
+    width: 32px;
+    padding: 0;
+    font-size: 0;
+    justify-content: center;
+  }
+  .top__logout {
+    padding: 0 6px;
   }
 }
 </style>

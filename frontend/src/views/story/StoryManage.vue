@@ -171,30 +171,38 @@ async function removeStory(row, el) {
     <div class="page__rule"></div>
 
     <div class="page__toolbar">
-      <button
-        class="btn btn--quiet btn--sm filter-toggle"
-        :class="{ 'is-on': filterOpen }"
-        type="button"
-        data-tour="story-filter-toggle"
-        :aria-expanded="filterOpen"
-        @click="filterOpen = !filterOpen"
-      >
-        筛选
-        <span v-if="activeFilterCount" class="filter-toggle__count u-mono">
-          {{ activeFilterCount }}
+      <div class="page__toolbar-left">
+        <button
+          class="btn btn--quiet btn--sm filter-toggle"
+          :class="{ 'is-on': filterOpen }"
+          type="button"
+          data-tour="story-filter-toggle"
+          :aria-expanded="filterOpen"
+          @click="filterOpen = !filterOpen"
+        >
+          <svg class="page__tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 6h16M7 12h10M10 18h4" />
+          </svg>
+          筛选
+          <span v-if="activeFilterCount" class="filter-toggle__count u-mono">
+            {{ activeFilterCount }}
+          </span>
+          <span class="filter-toggle__chevron" aria-hidden="true">▾</span>
+        </button>
+        <span class="page__toolbar-hint">
+          {{ filterOpen ? '条件已展开，修改后自动刷新' : '按状态、类型、负责人或关键字筛选' }}
         </span>
-        <span class="filter-toggle__chevron" aria-hidden="true">▾</span>
-      </button>
-      <span class="page__toolbar-hint u-label">
-        {{ filterOpen ? '条件已展开，修改后自动刷新' : '按状态、类型、负责人或关键字筛选' }}
-      </span>
+      </div>
       <button
         class="btn btn--primary"
         type="button"
         data-tour="story-create"
         @click="createOpen = true"
       >
-        ＋ 新建{{ itemLabel }}
+        <svg class="page__tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        新建{{ itemLabel }}
       </button>
     </div>
     <div v-if="filterOpen" class="filter-tray">
@@ -264,15 +272,26 @@ async function removeStory(row, el) {
 .page__meta {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-4);
-  text-align: right;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-1);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
 }
 .page__meta-cell {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  text-align: right;
+  text-align: left;
   white-space: nowrap;
+  min-width: 0;
+}
+.page__meta-cell + .page__meta-cell {
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--line-hair);
 }
 .page__meta-num {
   font-size: var(--fs-h2);
@@ -280,8 +299,8 @@ async function removeStory(row, el) {
 }
 .page__rule {
   height: 1px;
-  background: var(--line-hair);
-  margin-bottom: var(--space-4);
+  background: linear-gradient(90deg, var(--line-base), transparent);
+  margin-bottom: var(--space-5);
 }
 .page__toolbar {
   display: flex;
@@ -289,20 +308,39 @@ async function removeStory(row, el) {
   justify-content: space-between;
   gap: var(--space-4);
   margin-bottom: var(--space-4);
+  padding: 7px 8px;
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--glass-card-bg) 86%, transparent);
+  box-shadow: var(--shadow-1);
+  backdrop-filter: var(--blur-glass-soft);
+  -webkit-backdrop-filter: var(--blur-glass-soft);
+}
+.page__toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
 }
 .page__toolbar-hint {
-  flex: 1;
   color: var(--ink-3);
-  letter-spacing: 0.02em;
+  font-size: var(--fs-label);
+}
+.page__tool-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
 }
 .filter-toggle {
-  border: 1px solid var(--line-base);
+  border: 1px solid var(--glass-border);
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  background: var(--glass-input-bg);
 }
 .filter-toggle.is-on {
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--line-base));
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  background: var(--accent-soft);
   color: var(--ink);
 }
 .filter-toggle__count {
@@ -324,11 +362,12 @@ async function removeStory(row, el) {
 }
 .filter-tray {
   margin-bottom: var(--space-4);
-  padding: var(--space-4);
-  border: 1px solid var(--line-hair);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
   background: var(--card-fill);
-  animation: rise-in 220ms var(--ease-out);
+  box-shadow: var(--shadow-1);
+  animation: rise-in 200ms var(--ease-out);
 }
 .page__pager {
   display: flex;
@@ -357,6 +396,23 @@ async function removeStory(row, el) {
   }
   .page__toolbar-hint {
     display: none;
+  }
+}
+@media (max-width: 720px) {
+  .page {
+    padding: var(--space-5) var(--space-4) var(--space-8);
+  }
+  .page__meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .page__meta-cell:nth-child(3) {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--space-2) 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--line-hair);
   }
 }
 </style>

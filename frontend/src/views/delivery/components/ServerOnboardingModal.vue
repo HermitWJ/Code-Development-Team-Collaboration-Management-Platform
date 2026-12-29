@@ -278,7 +278,7 @@ const agentPrompt =
 .agent-path__badge {
   padding: 0 7px;
   border-radius: var(--radius-pill);
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--accent-ink);
   font-size: 10px;
   font-weight: 700;

@@ -73,12 +73,12 @@ async function open(row) {
       <colgroup>
         <col style="width: 56px" />
         <col style="width: 108px" />
-        <col style="width: 240px" />
+        <col style="width: 230px" />
         <col style="width: 80px" />
-        <col style="width: 128px" />
+        <col style="width: 136px" />
         <col style="width: 88px" />
         <col style="width: 60px" />
-        <col style="width: 100px" />
+        <col style="width: 120px" />
       </colgroup>
       <thead>
         <tr>

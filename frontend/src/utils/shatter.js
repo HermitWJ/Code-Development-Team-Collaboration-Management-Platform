@@ -79,7 +79,7 @@ function buildPalette(element) {
     ink3: read('--ink-3', '#62748C'),
     ink2: read('--ink-2', '#42536B'),
     line: read('--line-base', '#C6D4E6'),
-    accent: read('--accent', '#0B8068'),
+    accent: read('--accent', '#0052D9'),
     blue: read('--accent-blue', '#1F5FC4'),
   }
 }

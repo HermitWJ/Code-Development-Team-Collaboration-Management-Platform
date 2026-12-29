@@ -122,55 +122,63 @@ function reset() {
 <style scoped>
 .filter {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   flex-wrap: wrap;
-  gap: var(--space-6);
+  gap: var(--space-3);
   flex: 1;
 }
 .filter__control {
   appearance: none;
-  border: 0;
-  border-bottom: 1px solid var(--line-base);
-  border-radius: 0;
-  background: transparent;
-  padding: var(--space-2) var(--space-6) var(--space-2) 0;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--glass-input-bg);
+  min-height: 36px;
+  padding: 7px 30px 7px 12px;
   font-size: var(--fs-body);
   color: var(--ink);
   background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%),
     linear-gradient(135deg, var(--ink-2) 50%, transparent 50%);
-  background-position: calc(100% - 6px) 15px, calc(100% - 1px) 15px;
+  background-position: calc(100% - 15px) 15px, calc(100% - 10px) 15px;
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
-  transition: border-color var(--t-hover) var(--ease-standard);
+  transition: border-color var(--t-hover) var(--ease-standard),
+    box-shadow var(--t-control) var(--ease-standard);
 }
-.filter__control:hover,
-.filter__control:focus {
-  border-bottom-color: var(--accent);
+.filter__control option {
+  background: var(--bg-surface);
   color: var(--ink);
 }
+.filter__control:hover {
+  border-color: var(--line-base);
+}
+.filter__control:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
 .filter__search {
-  border: 0;
-  border-bottom: 1px solid var(--line-base);
-  border-radius: 0;
-  background: transparent;
-  padding: var(--space-2) 0;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  background: var(--glass-input-bg);
+  min-height: 36px;
+  padding: 7px 12px;
   min-width: 180px;
   flex: 1;
   font-size: var(--fs-body);
+  color: var(--ink);
   transition: border-color var(--t-hover) var(--ease-standard),
     box-shadow var(--t-control) var(--ease-standard);
 }
 .filter__search:hover {
-  border-bottom-color: var(--line-lit);
+  border-color: var(--line-base);
 }
 .filter__search:focus {
   outline: none;
-  border-bottom-color: var(--accent);
-  box-shadow: 0 1px 0 0 var(--accent),
-    0 10px 24px -20px rgba(70, 211, 174, 0.8);
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .filter__search:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 </style>

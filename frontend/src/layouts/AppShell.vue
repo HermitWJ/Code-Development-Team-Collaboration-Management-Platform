@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, watch } from 'vue'
+import { onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import ImageLightbox from '../components/ImageLightbox.vue'
@@ -15,6 +15,53 @@ const route = useRoute()
 const router = useRouter()
 const teamStore = useTeamStore()
 const projectStore = useProjectStore()
+
+let lensFrame = 0
+let lensTarget = null
+let lensEvent = null
+
+function clearLens() {
+  if (lensTarget) {
+    lensTarget.style.removeProperty('--glass-x')
+    lensTarget.style.removeProperty('--glass-y')
+    lensTarget = null
+  }
+}
+
+function onPointerMove(event) {
+  if (
+    !window.matchMedia('(hover: hover) and (pointer: fine)').matches ||
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return
+  }
+  lensEvent = event
+  if (lensFrame) return
+  lensFrame = window.requestAnimationFrame(() => {
+    lensFrame = 0
+    if (!lensEvent || !(lensEvent.target instanceof Element)) return
+    const nextTarget = lensEvent.target.closest(
+      '.card, div.kpi, .filter-tray, .wb, .pane, .box'
+    )
+    if (lensTarget && lensTarget !== nextTarget) {
+      lensTarget.style.removeProperty('--glass-x')
+      lensTarget.style.removeProperty('--glass-y')
+    }
+    lensTarget = nextTarget
+    if (!lensTarget) return
+    const rect = lensTarget.getBoundingClientRect()
+    lensTarget.style.setProperty('--glass-x', `${Math.round(lensEvent.clientX - rect.left)}px`)
+    lensTarget.style.setProperty('--glass-y', `${Math.round(lensEvent.clientY - rect.top)}px`)
+  })
+}
+
+function resetLens() {
+  if (lensFrame) window.cancelAnimationFrame(lensFrame)
+  lensFrame = 0
+  clearLens()
+}
+
+onBeforeUnmount(resetLens)
 
 onMounted(async () => {
   await teamStore.loadTeams()
@@ -42,7 +89,7 @@ watch(
 </script>
 
 <template>
-  <div class="shell">
+  <div class="shell" @pointermove="onPointerMove" @pointerleave="resetLens">
     <RouteProgress />
     <SideNav />
     <div class="shell__body">
@@ -63,6 +110,7 @@ watch(
 
 <style scoped>
 .shell {
+  position: relative;
   display: flex;
   min-height: 100vh;
 }
@@ -76,20 +124,5 @@ watch(
   position: relative;
   flex: 1;
   min-width: 0;
-}
-/* 内容区顶部一道极淡的环境光，避免大片纯平底色 */
-.shell__content::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 320px;
-  pointer-events: none;
-  background: radial-gradient(
-    60% 100% at 50% 0%,
-    color-mix(in srgb, var(--accent-blue) 7%, transparent),
-    transparent 72%
-  );
 }
 </style>

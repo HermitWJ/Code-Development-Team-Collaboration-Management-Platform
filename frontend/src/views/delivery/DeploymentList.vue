@@ -658,21 +658,25 @@ watch(
 }
 .underline-select,
 .underline-input {
-  height: 30px;
-  padding: 0 var(--space-2);
-  border: 0;
-  border-bottom: 1px solid var(--line-base);
-  border-radius: 0;
-  background: transparent;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--glass-input-bg);
   color: var(--ink);
   font-size: var(--fs-label);
-  min-width: 120px;
+  min-width: 124px;
 }
-.underline-input { min-width: 160px; }
+.underline-select {
+  padding-right: 28px;
+}
+.underline-input { min-width: 170px; }
 .underline-select:focus,
 .underline-input:focus {
   outline: none;
-  border-bottom-color: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .deploy-table { min-width: 1040px; }
 .deploy-table__pipeline { display: block; overflow: hidden; text-overflow: ellipsis; }

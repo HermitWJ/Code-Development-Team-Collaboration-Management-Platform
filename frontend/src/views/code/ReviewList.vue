@@ -485,7 +485,7 @@ async function submitCreate() {
   height: 24px;
   padding: 0 6px;
   border-radius: 12px;
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--accent-ink);
   font-family: var(--font-mono);
   font-size: 12px;

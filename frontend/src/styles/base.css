@@ -33,42 +33,48 @@ body {
   overflow-x: hidden;
 }
 
-/* 极光环境底：三团低饱和色光在深空里缓慢漂移 */
+/* 静态环境光场 + 建筑细网格：给液态玻璃提供可折射的底色，不做持续位移动画 */
 body::before {
   content: "";
   position: fixed;
-  inset: -25%;
+  inset: 0;
   z-index: 0;
   pointer-events: none;
-  background:
+  background-color: var(--bg-paper);
+  background-image:
+    linear-gradient(to right, rgba(170, 205, 230, 0.028) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(170, 205, 230, 0.028) 1px, transparent 1px),
     radial-gradient(
-      40% 44% at 16% 8%,
-      rgba(70, 211, 174, 0.22) 0%,
-      rgba(70, 211, 174, 0) 68%
+      52% 46% at 10% -4%,
+      rgba(0, 110, 255, 0.11) 0%,
+      rgba(0, 110, 255, 0) 72%
     ),
     radial-gradient(
-      36% 42% at 84% 4%,
-      rgba(91, 157, 249, 0.24) 0%,
-      rgba(91, 157, 249, 0) 70%
+      46% 42% at 92% 4%,
+      rgba(74, 136, 196, 0.15) 0%,
+      rgba(74, 136, 196, 0) 70%
     ),
     radial-gradient(
-      44% 46% at 62% 96%,
-      rgba(155, 140, 255, 0.18) 0%,
-      rgba(155, 140, 255, 0) 72%
+      46% 34% at 58% 24%,
+      rgba(43, 140, 255, 0.06) 0%,
+      rgba(43, 140, 255, 0) 72%
+    ),
+    radial-gradient(
+      58% 50% at 54% 104%,
+      rgba(64, 128, 210, 0.08) 0%,
+      rgba(64, 128, 210, 0) 72%
     );
-  filter: blur(18px);
-  animation: aurora-drift 28s ease-in-out infinite alternate;
-  will-change: transform;
+  background-size: 64px 64px, 64px 64px, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
 }
 
-/* 细颗粒：压住渐变的塑料感，让暗部有胶片颗粒 */
+/* 细颗粒：压低塑料感，保留矿物般的细腻肌理 */
 body::after {
   content: "";
   position: fixed;
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  opacity: 0.045;
+  opacity: 0.032;
   mix-blend-mode: overlay;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
 }
@@ -80,40 +86,31 @@ body::after {
 }
 
 :root[data-theme="light"] body::before {
-  background:
+  background-color: var(--bg-paper);
+  background-image:
+    linear-gradient(to right, rgba(32, 62, 92, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(32, 62, 92, 0.04) 1px, transparent 1px),
     radial-gradient(
-      42% 46% at 14% 6%,
-      rgba(11, 128, 104, 0.075) 0%,
-      rgba(11, 128, 104, 0) 66%
+      52% 48% at 8% -2%,
+      rgba(0, 110, 255, 0.085) 0%,
+      rgba(0, 110, 255, 0) 70%
     ),
     radial-gradient(
-      38% 44% at 86% 2%,
-      rgba(31, 95, 196, 0.07) 0%,
-      rgba(31, 95, 196, 0) 68%
+      48% 44% at 94% 6%,
+      rgba(92, 156, 224, 0.17) 0%,
+      rgba(92, 156, 224, 0) 70%
     ),
     radial-gradient(
-      46% 48% at 64% 98%,
-      rgba(101, 83, 200, 0.06) 0%,
-      rgba(101, 83, 200, 0) 70%
+      56% 48% at 56% 104%,
+      rgba(232, 196, 122, 0.12) 0%,
+      rgba(232, 196, 122, 0) 72%
     );
-  filter: blur(30px);
+  background-size: 64px 64px, 64px 64px, 100% 100%, 100% 100%, 100% 100%;
 }
 
 :root[data-theme="light"] body::after {
-  opacity: 0.02;
+  opacity: 0.022;
   mix-blend-mode: multiply;
-}
-
-@keyframes aurora-drift {
-  0% {
-    transform: translate3d(-1.5%, -1%, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(1.5%, 2%, 0) scale(1.04);
-  }
-  100% {
-    transform: translate3d(-1%, 1.5%, 0) scale(1.02);
-  }
 }
 
 @keyframes float-soft {
@@ -128,13 +125,13 @@ body::after {
 
 @keyframes pulse-ring {
   0% {
-    box-shadow: 0 0 0 0 rgba(70, 211, 174, 0.35);
+    box-shadow: 0 0 0 0 rgba(43, 140, 255, 0.38);
   }
   70% {
-    box-shadow: 0 0 0 8px rgba(70, 211, 174, 0);
+    box-shadow: 0 0 0 8px rgba(43, 140, 255, 0);
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(70, 211, 174, 0);
+    box-shadow: 0 0 0 0 rgba(43, 140, 255, 0);
   }
 }
 
@@ -219,7 +216,7 @@ a {
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--accent) 78%, transparent);
+  background: color-mix(in srgb, var(--accent-fill) 88%, transparent);
   color: var(--accent-ink);
 }
 
@@ -254,39 +251,26 @@ a {
 }
 
 .u-grad-text {
-  background-image: var(--accent-grad);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
+  color: var(--accent);
 }
 
 .u-glass {
   background: var(--surface-glass);
   border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-rim), var(--shadow-1);
   backdrop-filter: var(--blur-glass);
   -webkit-backdrop-filter: var(--blur-glass);
 }
 
-/* ---------- 标题：极光渐变字，无网络字体依赖 ---------- */
+/* ---------- 标题：实色紧排，靠字重与字号建立层级，不靠渐变字 ---------- */
 .display {
   font-family: var(--font-display);
   font-size: var(--fs-display);
   line-height: var(--lh-display);
   font-weight: 650;
-  letter-spacing: -0.026em;
+  letter-spacing: -0.03em;
   color: var(--ink);
-}
-
-@supports ((-webkit-background-clip: text) or (background-clip: text)) {
-  .display {
-    background-image: var(--accent-grad);
-    background-size: 160% 100%;
-    background-position: 0% 50%;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-  }
+  text-wrap: balance;
 }
 
 .heading-1 {
@@ -341,6 +325,13 @@ a {
   :root {
     --margin: 20px;
     --sidebar-w: 156px;
+  }
+}
+
+@media (max-width: 720px) {
+  :root {
+    --margin: 16px;
+    --sidebar-w: 64px;
   }
 }
 

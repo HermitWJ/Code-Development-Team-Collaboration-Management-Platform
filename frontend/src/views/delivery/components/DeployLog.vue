@@ -289,14 +289,14 @@ onBeforeUnmount(() => {
   line-height: 19px;
   color: #b9c7da;
   background:
-    linear-gradient(180deg, rgba(70, 211, 174, 0.035), transparent 120px),
+    linear-gradient(180deg, rgba(0, 110, 255, 0.035), transparent 120px),
     var(--bg-void);
 }
 .deploy-log__line { white-space: pre-wrap; overflow-wrap: anywhere; }
 .deploy-log__line.is-error { color: var(--signal-error); }
 .deploy-log__line.is-ok { color: var(--accent-strong); }
 .deploy-log__line.is-stage { color: var(--accent-blue); }
-.deploy-log__line.is-command { color: var(--accent); background: rgba(70, 211, 174, 0.05); }
+.deploy-log__line.is-command { color: var(--accent); background: rgba(0, 110, 255, 0.05); }
 .deploy-log__line.is-rule { color: var(--line-base); }
 .deploy-log__empty {
   display: flex;

@@ -50,10 +50,11 @@ const open = ref(props.defaultOpen)
 
 <style scoped>
 .collapse {
-  border: 1px solid var(--line-hair);
+  border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
   background: var(--card-fill);
   overflow: hidden;
+  box-shadow: var(--shadow-1);
   transition: border-color var(--t-hover) var(--ease-standard);
 }
 .collapse:hover {
@@ -63,31 +64,34 @@ const open = ref(props.defaultOpen)
   border: 0;
   border-radius: 0;
   background: transparent;
+  box-shadow: none;
 }
 .collapse__head {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   width: 100%;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-4) var(--space-5);
   border: 0;
   background: transparent;
   color: var(--ink);
   text-align: left;
 }
 .collapse--bare .collapse__head {
-  padding: var(--space-3) 0;
+  padding: var(--space-2) 0 var(--space-3);
 }
 .collapse__head:hover {
-  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+.collapse--bare .collapse__head:hover {
+  background: transparent;
 }
 .collapse__marker {
-  width: 2px;
+  width: 3px;
   height: 14px;
-  flex: 0 0 2px;
+  flex: 0 0 3px;
   border-radius: var(--radius-pill);
-  background: var(--accent-grad);
-  opacity: 0.72;
+  background: var(--accent);
 }
 .collapse__title {
   font-weight: 600;

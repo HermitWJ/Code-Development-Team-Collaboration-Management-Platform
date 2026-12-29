@@ -12,7 +12,7 @@ const savedTheme = localStorage.getItem('collab_theme') === 'light' ? 'light' : 
 document.documentElement.dataset.theme = savedTheme
 const themeMeta = document.querySelector('meta[name="theme-color"]')
 if (themeMeta) {
-  themeMeta.setAttribute('content', savedTheme === 'light' ? '#F4F7FC' : '#080C15')
+  themeMeta.setAttribute('content', savedTheme === 'light' ? '#EDF2F7' : '#090F19')
 }
 
 createApp(App).use(createPinia()).use(router).mount('#app')
